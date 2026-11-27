@@ -1,23 +1,38 @@
-import pytest
+import asyncio
 import json
 
-def test_sparkleforge_mcp_app_components():
+import pytest
+
+
+@pytest.mark.asyncio
+async def test_sparkleforge_mcp_app_components():
     try:
-        from src.core.mcp_servers.sparkleforge_server import mcp, FASTMCP_AVAILABLE
+        from src.core.mcp_servers.sparkleforge_server import FASTMCP_AVAILABLE, mcp
     except ImportError:
         pytest.skip("sparkleforge_server or fastmcp not available")
 
     if not FASTMCP_AVAILABLE or mcp is None:
         pytest.skip("FastMCP not installed")
 
-    # Check that open_board tool and app tools are registered
-    tools = getattr(mcp, "_tool_manager", None) or getattr(mcp, "tools", None)
-    assert tools is not None
+    model_visible_names = {t.name for t in await mcp.list_tools()}
+    assert {"open_board", "cancel_task"}.issubset(model_visible_names)
+    assert "board_snapshot" not in model_visible_names
+    assert "steer_task" not in model_visible_names
+
+    resources = {str(r.uri) for r in await mcp.list_resources()}
+    assert "ui://sparkleforge/board.html" in resources
+
 
 @pytest.mark.asyncio
 async def test_open_board_and_tools():
     try:
-        from src.core.mcp_servers.sparkleforge_server import open_board, board_snapshot, steer_task, cancel_task
+        from src.core.mcp_servers.sparkleforge_server import (
+            board_snapshot,
+            cancel_task,
+            open_board,
+            steer_task,
+        )
+        from src.sdk import _job_tasks, _jobs
     except ImportError:
         pytest.skip("MCP App tools not defined")
 
@@ -27,14 +42,23 @@ async def test_open_board_and_tools():
     assert "structuredContent" in res
 
     snap = await board_snapshot()
-    assert isinstance(snap, str)
-    data = json.loads(snap)
-    assert "workers" in data
+    assert isinstance(snap, dict)
+    assert "workers" in snap["structuredContent"]
+    assert "nightwelding" in snap["structuredContent"]
 
-    steer_res = await steer_task("job_123", "approve", "Looks good")
-    steer_data = json.loads(steer_res)
-    assert steer_data.get("success") is True
+    job_id = "test_mcp_app_job"
+    _jobs[job_id] = {"job_id": job_id, "status": "running", "topic": "test"}
+    dummy_task = asyncio.create_task(asyncio.sleep(60))
+    _job_tasks[job_id] = dummy_task
+    try:
+        steer_res = await steer_task(job_id, "approve", "Looks good")
+        steer_data = json.loads(steer_res)
+        assert steer_data.get("success") is True
 
-    cancel_res = await cancel_task("job_123")
-    cancel_data = json.loads(cancel_res)
-    assert cancel_data.get("success") is True
+        cancel_res = await cancel_task(job_id)
+        cancel_data = json.loads(cancel_res)
+        assert cancel_data.get("success") is True
+    finally:
+        dummy_task.cancel()
+        _job_tasks.pop(job_id, None)
+        _jobs.pop(job_id, None)
