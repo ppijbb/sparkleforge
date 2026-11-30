@@ -77,3 +77,17 @@ def test_all_clear_is_ready():
 def test_non_clean_merge_state_with_no_checks_still_blocks():
     verdict = check_mechanical_mergeability(_pr(mergeStateStatus="UNSTABLE"))
     assert verdict.ready is False
+
+
+def test_optional_benchmark_check_failure_does_not_block_when_merge_gate_passes():
+    verdict = check_mechanical_mergeability(
+        _pr(
+            mergeStateStatus="UNSTABLE",
+            statusCheckRollup=[
+                {"name": "Commit message policy", "status": "COMPLETED", "conclusion": "SUCCESS"},
+                {"name": "Python syntax", "status": "COMPLETED", "conclusion": "SUCCESS"},
+                {"name": "Acceptance scenario scoring", "status": "COMPLETED", "conclusion": "FAILURE"},
+            ],
+        )
+    )
+    assert verdict.ready is True

@@ -1,6 +1,10 @@
 import pytest
 
-from src.core.cli_agents.sparkle_llm_agent import DEFAULT_MODEL, OPENROUTER_FALLBACKS, SparkleLLMAgent
+from src.core.cli_agents.sparkle_llm_agent import (
+    DEFAULT_MODEL,
+    OPENROUTER_FALLBACKS,
+    SparkleLLMAgent,
+)
 
 
 def test_sparkle_llm_agent_uses_cli_model_override_for_google_api(monkeypatch):
@@ -155,3 +159,53 @@ async def test_execute_query_reports_which_backend_served_a_successful_call(monk
 
     assert result["success"] is True
     assert result["metadata"]["backend"] == "openrouter:z-ai/glm-5.2:free"
+
+
+async def test_google_genai_skips_thought_parts_and_concatenates_text(monkeypatch):
+    agent = _agent_with_keys(monkeypatch, openrouter=False, nvidia=False, google=True)
+    monkeypatch.setenv("SPARKLE_LLM_PRIMARY", "google")
+    agent._primary = "google"
+
+    class _FakeResp:
+        status = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def text(self):
+            import json
+
+            return json.dumps(
+                {
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"thought": True, "text": "internal reasoning without diff"},
+                                    {"text": "diff --git a/foo.py b/foo.py\n"},
+                                    {"text": "--- a/foo.py\n+++ b/foo.py\n"},
+                                ]
+                            }
+                        }
+                    ]
+                }
+            )
+
+    class _FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def post(self, *args, **kwargs):
+            return _FakeResp()
+
+    monkeypatch.setattr("src.core.cli_agents.sparkle_llm_agent.aiohttp.ClientSession", _FakeSession)
+
+    output = await agent._call_google_genai("fix bug", "system", max_tokens=4096)
+    assert output == "diff --git a/foo.py b/foo.py\n--- a/foo.py\n+++ b/foo.py\n"
+    assert "internal reasoning" not in output
