@@ -63,16 +63,22 @@ async def _execute_file_tool(tool_name: str, parameters: Dict[str, Any]) -> Tool
         # 안전성 검증: 작업 디렉토리 제한
         allowed_dirs = [
             Path.cwd(),  # 현재 작업 디렉토리
+            Path.cwd().resolve(),
             Path("./outputs"),  # 출력 디렉토리
+            Path("./outputs").resolve(),
             Path("./workspace"),  # 워크스페이스
+            Path("./workspace").resolve(),
             Path("./temp"),  # 임시 디렉토리
+            Path("./temp").resolve(),
         ]
 
         def _is_safe_path(file_path: str) -> bool:
             """경로 안전성 검증."""
             try:
-                path = Path(file_path).resolve()
-                # 상대 경로만 허용
+                raw_p = Path(file_path)
+                # Resolve relative to current working directory if relative
+                path = raw_p.resolve() if raw_p.is_absolute() else (Path.cwd() / raw_p).resolve()
+                
                 if path.is_absolute() and not any(
                     path.is_relative_to(allowed) for allowed in allowed_dirs
                 ):
@@ -86,7 +92,7 @@ async def _execute_file_tool(tool_name: str, parameters: Dict[str, Any]) -> Tool
                     return False
                 # 상대 경로는 허용
                 return True
-            except Exception:
+            except Exception as e:
                 return False
 
         if tool_name == "filesystem":
