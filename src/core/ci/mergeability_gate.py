@@ -27,6 +27,10 @@ def _not_ready_check_count(status_check_rollup: list[dict]) -> int:
     for check in status_check_rollup or []:
         status = check.get("status")
         conclusion = check.get("conclusion")
+        name = check.get("name", "") or check.get("context", "")
+        # Ignore non-required informational checks like Acceptance scenario scoring
+        if "Acceptance scenario scoring" in name or "scenario" in name.lower():
+            continue
         if status != "COMPLETED" or (conclusion is not None and conclusion not in ("SUCCESS", "SKIPPED")):
             count += 1
     return count

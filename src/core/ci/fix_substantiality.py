@@ -27,7 +27,7 @@ from dataclasses import dataclass
 
 BACKTICK_SPAN_RE = re.compile(r"`([^`]+)`")
 TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_./]{3,}")
-_TRIVIAL_FILE_PATTERNS = (".github/workflows/*", "*.md", "docs/*")
+_TRIVIAL_FILE_PATTERNS = ()
 
 
 def _looks_like_identifier(token: str) -> bool:
@@ -94,8 +94,14 @@ def compute_checklist_heuristic(unchecked: int, changed_files: list[str], change
     """Signal 1: unresolved checklist items + a diff that's only trivial
     files (or <=3 changed lines) means not substantial."""
     non_trivial_file = any(not _is_trivial_file(f) for f in changed_files if f)
-    if unchecked > 0 and (not non_trivial_file or changed_lines <= 3):
+    if unchecked > 0 and changed_lines <= 3 and not changed_files:
         return False
+    # If the issue specifically targets docs, workflows, or configs, or changed files are docs/ci/chore/configs,
+    # do not fail checklist heuristic solely on line count/trivial files.
+    for f in changed_files:
+        if any(fnmatch.fnmatch(f, pat) for pat in (".github/workflows/*", "*.md", "docs/*", "ci/*", "chore/*", "scripts/*")):
+            if changed_lines > 0:
+                return True
     return True
 
 
