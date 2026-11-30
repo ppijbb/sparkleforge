@@ -1,4 +1,170 @@
 import subprocess
+"""Tests for src/core/ci/publish.py"""
+
+import subprocess
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from src.core.ci.publish import commit_push_and_open_pr, PublishResult
+
+
+@patch("src.core.ci.publish._run")
+@patch("src.core.ci.publish.find_open_pr")
+def test_commit_push_and_open_pr_creates_pr_without_invalid_flags(
+    mock_find_open_pr: MagicMock, mock_run: MagicMock, tmp_path: Path
+) -> None:
+    """Ensure gh pr create is called without --force, --json, --jq flags."""
+    mock_find_open_pr.return_value = None
+    mock_run.return_value = subprocess.CompletedProcess(
+        args=[], returncode=0, stdout="https://github.com/owner/repo/pull/123", stderr=""
+    )
+
+    result = commit_push_and_open_pr(
+        repo="owner/repo",
+        repo_root=tmp_path,
+        branch="test-branch",
+        base_branch="main",
+        commit_title="Test commit",
+        paths=["file.txt"],
+        pr_title="Test PR",
+        pr_body="Test body",
+    )
+
+    assert result.committed is True
+    assert result.pushed is True
+    assert result.pr_url == "https://github.com/owner/repo/pull/123"
+
+    # Verify gh pr create was called
+    pr_create_calls = [
+        call for call in mock_run.call_args_list
+        if call[0][0][:3] == ["gh", "pr", "create"]
+    ]
+    assert len(pr_create_calls) == 1
+
+    cmd = pr_create_calls[0][0][0]
+    # Assert invalid flags are NOT present
+    assert "--force" not in cmd
+    assert "--json" not in cmd
+    assert "--jq" not in cmd
+    # Assert valid flags ARE present
+    assert "--repo" in cmd
+    assert "--base" in cmd
+    assert "--head" in cmd
+    assert "--title" in cmd
+    assert "--body" in cmd
+
+
+@patch("src.core.ci.publish._run")
+@patch("src.core.ci.publish.find_open_pr")
+def test_commit_push_and_open_pr_reuses_existing_pr(
+    mock_find_open_pr: MagicMock, mock_run: MagicMock, tmp_path: Path
+) -> None:
+    """Ensure existing PR is reused and gh pr create is not called."""
+    mock_find_open_pr.return_value = "https://github.com/owner/repo/pull/456"
+
+    result = commit_push_and_open_pr(
+        repo="owner/repo",
+        repo_root=tmp_path,
+        branch="test-branch",
+        base_branch="main",
+        commit_title="Test commit",
+        paths=["file.txt"],
+        pr_title="Test PR",
+        pr_body="Test body",
+    )
+
+    assert result.committed is True
+    assert result.pushed is True
+    assert result.pr_url == "https://github.com/owner/repo/pull/456"
+
+    # gh pr create should NOT be called when PR already exists
+    pr_create_calls = [
+        call for call in mock_run.call_args_list
+        if call[0][0][:3] == ["gh", "pr", "create"]
+    ]
+    assert len(pr_create_calls) == 0
+
+
+@patch("src.core.ci.publish._run")
+@patch("src.core.ci.publish.find_open_pr")
+def test_commit_push_and_open_pr_skips_when_no_changes(
+    mock_find_open_pr: MagicMock, mock_run: MagicMock, tmp_path: Path
+) -> None:
+    """Ensure nothing happens when there are no changes to commit."""
+    # git diff --cached --quiet returns 0 (no changes)
+    def run_side_effect(cmd, cwd, check=True):
+        if cmd == ["git", "diff", "--cached", "--quiet"]:
+            return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+
+    mock_run.side_effect = run_side_effect
+
+    result = commit_push_and_open_pr(
+        repo="owner/repo",
+        repo_root=tmp_path,
+        branch="test-branch",
+        base_branch="main",
+        commit_title="Test commit",
+        paths=["file.txt"],
+        pr_title="Test PR",
+        pr_body="Test body",
+    )
+
+    assert result.committed is False
+    assert result.pushed is False
+    assert result.pr_url is None
+    assert result.skipped_reason == "nothing to commit"
+
+    # gh pr create should NOT be called
+    pr_create_calls = [
+        call for call in mock_run.call_args_list
+        if call[0][0][:3] == ["gh", "pr", "create"]
+    ]
+    assert len(pr_create_calls) == 0
+
+
+@patch("src.core.ci.publish._run")
+@patch("src.core.ci.publish.find_open_pr")
+def test_commit_push_and_open_pr_includes_labels(
+    mock_find_open_pr: MagicMock, mock_run: MagicMock, tmp_path: Path
+) -> None:
+    """Ensure labels are passed correctly to gh pr create."""
+    mock_find_open_pr.return_value = None
+    mock_run.return_value = subprocess.CompletedProcess(
+        args=[], returncode=0, stdout="https://github.com/owner/repo/pull/789", stderr=""
+    )
+
+    result = commit_push_and_open_pr(
+        repo="owner/repo",
+        repo_root=tmp_path,
+        branch="test-branch",
+        base_branch="main",
+        commit_title="Test commit",
+        paths=["file.txt"],
+        pr_title="Test PR",
+        pr_body="Test body",
+        labels=["label1", "label2"],
+    )
+
+    assert result.pr_url == "https://github.com/owner/repo/pull/789"
+
+    pr_create_calls = [
+        call for call in mock_run.call_args_list
+        if call[0][0][:3] == ["gh", "pr", "create"]
+    ]
+    assert len(pr_create_calls) == 1
+
+    cmd = pr_create_calls[0][0][0]
+    assert "--label" in cmd
+    # Labels should be comma-joined
+    label_idx = cmd.index("--label")
+    assert cmd[label_idx + 1] == "label1,label2"
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])
 
 import pytest
 
