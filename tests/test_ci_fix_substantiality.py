@@ -129,6 +129,20 @@ class TestAssessFixSubstantiality:
         assert verdict.reason == ""
         assert verdict.unchecked == 1
 
+    def test_explicitly_targeted_docs_or_workflow_issue_with_real_diff_is_substantial(self):
+        issue_text = (
+            "# docs(mcp): document hosted mcp endpoint setup in `docs/hosted_mcp.md`\n\n"
+            "- [ ] Document server entrypoint and auth in `docs/hosted_mcp.md`.\n"
+        )
+        verdict = assess_fix_substantiality(
+            issue_text=issue_text,
+            diff_text="+## Hosted MCP Server\n+Run uvicorn with bearer auth.\n+Configure TLS.\n+Verify health.\n",
+            changed_files=["docs/hosted_mcp.md"],
+            changed_lines=12,
+        )
+        assert verdict.substantial is True
+        assert verdict.reason == ""
+
 
 class TestGatherDiffStats:
     @pytest.fixture

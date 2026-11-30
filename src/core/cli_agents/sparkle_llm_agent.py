@@ -66,7 +66,8 @@ def _describe_exc(exc: BaseException) -> str:
     """Render an exception for logs/traces even when str(exc) is empty
     (e.g. asyncio.TimeoutError), so a failed call never surfaces as a bare
     "[ERROR]" with no indication of what actually went wrong or which
-    backend it came from."""
+    backend it came from.
+    """
     text = str(exc)
     return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
 
@@ -340,7 +341,19 @@ class SparkleLLMAgent(BaseCLIAgent):
                     raise RuntimeError("Google Gemini returned no candidates")
                 parts = candidates[0].get("content", {}).get("parts", [])
                 self._last_backend = f"google:{self._google_model()}"
-                return parts[0].get("text", "") if parts else ""
+                non_thought = [
+                    p.get("text", "")
+                    for p in parts
+                    if isinstance(p, dict) and not p.get("thought") and p.get("text")
+                ]
+                if non_thought:
+                    return "".join(non_thought)
+                all_text = [
+                    p.get("text", "")
+                    for p in parts
+                    if isinstance(p, dict) and p.get("text")
+                ]
+                return "".join(all_text)
 
     async def _call_nvidia_nim(
         self, user_msg: str, system_msg: str, max_tokens: int
