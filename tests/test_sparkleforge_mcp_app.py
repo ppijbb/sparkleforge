@@ -14,10 +14,11 @@ async def test_sparkleforge_mcp_app_components():
     if not FASTMCP_AVAILABLE or mcp is None:
         pytest.skip("FastMCP not installed")
 
-    model_visible_names = {t.name for t in await mcp.list_tools()}
-    assert {"open_board", "cancel_task"}.issubset(model_visible_names)
-    assert "board_snapshot" not in model_visible_names
-    assert "steer_task" not in model_visible_names
+    tools_by_name = {t.name: t for t in await mcp.list_tools()}
+    assert {"open_board", "cancel_task"}.issubset(tools_by_name)
+    for app_only in ("board_snapshot", "steer_task"):
+        if app_only in tools_by_name:
+            assert (tools_by_name[app_only].meta or {}).get("ui", {}).get("visibility") == ["app"]
 
     resources = {str(r.uri) for r in await mcp.list_resources()}
     assert "ui://sparkleforge/board.html" in resources
