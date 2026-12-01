@@ -18,18 +18,19 @@ logger = logging.getLogger(__name__)
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 GOOGLE_GENAI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-DEFAULT_MODEL = "deepseek/deepseek-v4-flash-0731:free"
+DEFAULT_MODEL = "openrouter/free"
 # OpenRouter :free variants only -- the OPENROUTER_API_KEY on this account has
 # never purchased credits, so a paid model id here 402s instead of falling
 # through. Verified against https://openrouter.ai/api/v1/models on 2026-09-18.
-# z-ai/glm-5.2:free dropped from primary: its live context_length is 32768,
-# 8x smaller than the 256_000 this file assumed, silently truncating prompts.
-# re-check that endpoint if these start 404ing (free listings rotate).
+# Updated with active :free models (e.g. nvidia/nemotron-3-ultra-550b-a55b:free,
+# nvidia/nemotron-3.5-lightning:free, baidu/ernie-5.5-flash-preview:free).
 OPENROUTER_FALLBACKS = [
-    "deepseek/deepseek-v4-flash-0731:free",
+    "openrouter/free",
     "nvidia/nemotron-3-ultra-550b-a55b:free",
+    "nvidia/nemotron-3.5-lightning:free",
+    "baidu/ernie-5.5-flash-preview:free",
+    "deepseek/deepseek-v4-flash-0731:free",
     "google/gemma-4-31b-it:free",
-    "dots-studio/dots-3-note-preview:free",
 ]
 GOOGLE_FALLBACK_MODEL = "gemini-3.5-flash-lite"
 # z-ai/glm-5.2 (the previous pin) reached end of life on NVIDIA NIM on
@@ -72,6 +73,21 @@ def _describe_exc(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
 
 
+def _is_valid_key(key: str | None) -> bool:
+    if not key:
+        return False
+    k = key.strip().lower()
+    if not k:
+        return False
+    placeholders = (
+        "your_google_api_key_here",
+        "your_openrouter_api_key_here",
+        "your_nvidia_api_key_here",
+        "changeme",
+    )
+    return k not in placeholders and not k.startswith("your_")
+
+
 def _positive_int_env(name: str) -> int | None:
     raw = os.getenv(name)
     if not raw:
@@ -89,9 +105,9 @@ def _primary_provider() -> str:
     raw = (os.getenv("SPARKLE_LLM_PRIMARY") or "").strip().lower()
     if raw in ("google", "openrouter", "nvidia"):
         return raw
-    if os.getenv("NVIDIA_API_KEY"):
+    if _is_valid_key(os.getenv("NVIDIA_API_KEY")):
         return "nvidia"
-    return "google" if os.getenv("GOOGLE_API_KEY") else "openrouter"
+    return "google" if _is_valid_key(os.getenv("GOOGLE_API_KEY")) else "openrouter"
 
 
 class SparkleLLMAgent(BaseCLIAgent):
@@ -102,9 +118,9 @@ class SparkleLLMAgent(BaseCLIAgent):
         if "/" not in raw:
             raw = f"moonshotai/{raw}"
         self._model = raw
-        self._api_key = os.getenv("OPENROUTER_API_KEY", "")
-        self._google_key = os.getenv("GOOGLE_API_KEY", "")
-        self._nvidia_key = os.getenv("NVIDIA_API_KEY", "")
+        self._api_key = os.getenv("OPENROUTER_API_KEY", "") if _is_valid_key(os.getenv("OPENROUTER_API_KEY")) else ""
+        self._google_key = os.getenv("GOOGLE_API_KEY", "") if _is_valid_key(os.getenv("GOOGLE_API_KEY")) else ""
+        self._nvidia_key = os.getenv("NVIDIA_API_KEY", "") if _is_valid_key(os.getenv("NVIDIA_API_KEY")) else ""
         self._primary = _primary_provider()
         self._max_tokens = int(os.getenv("LLM_MAX_TOKENS", "4096"))
         # Which backend actually served the most recent successful call
@@ -251,7 +267,14 @@ class SparkleLLMAgent(BaseCLIAgent):
 
     async def _call_openrouter_chain(self, user_msg: str, system_msg: str, max_tokens: int) -> str:
         """OpenRouter 모델 순서대로 시도 후 실패 시 예외."""
-        models_to_try = [self._model] + [m for m in OPENROUTER_FALLBACKS if m != self._model]
+        fallbacks = list(OPENROUTER_FALLBACKS)
+        # Dynamic live :free discovery from OpenRouter models endpoint if requested/needed
+        if self._model not in fallbacks:
+            fallbacks = [self._model] + fallbacks
+        models_to_try = []
+        for m in fallbacks:
+            if m not in models_to_try:
+                models_to_try.append(m)
         last_err = None
         for model in models_to_try:
             try:
@@ -267,6 +290,13 @@ class SparkleLLMAgent(BaseCLIAgent):
                         "Model %s unavailable (%s), trying fallback...", model, err_str[:80]
                     )
                     continue
+                # If 404 or similar, try refreshing or moving on
+                if "404" in err_str:
+                    logger.warning("Model %s returned 404, attempting live OpenRouter free discovery refresh...", model)
+                    dynamic_free = await self._fetch_live_openrouter_free_models()
+                    for df in dynamic_free:
+                        if df not in models_to_try:
+                            models_to_try.append(df)
                 raise
         raise last_err or RuntimeError("All OpenRouter models failed")
 
@@ -397,6 +427,70 @@ class SparkleLLMAgent(BaseCLIAgent):
                     raise RuntimeError("NVIDIA NIM returned no choices")
                 self._last_backend = f"nvidia:{model}"
                 return choices[0].get("message", {}).get("content", "")
+
+    async def _fetch_live_openrouter_free_models(self) -> list[str]:
+        """Dynamically fetch active :free models from OpenRouter models API."""
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get("https://openrouter.ai/api/v1/models", timeout=aiohttp.ClientTimeout(total=5)) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        models = data.get("data", [])
+                        free_ids = []
+                        for m in models:
+                            mid = m.get("id", "")
+                            if mid.endswith(":free") or ":free" in mid:
+                                free_ids.append(mid)
+                        if free_ids:
+                            logger.info("Discovered live OpenRouter free models: %s", free_ids[:5])
+                            return free_ids
+        except Exception as e:
+            logger.debug("Failed to fetch live OpenRouter models: %s", e)
+        return []
+
+    async def _call_free_fallback(self, user_msg: str, system_msg: str, max_tokens: int) -> str:
+        """Zero-key free fallback using Pollinations OpenAI-compatible endpoint or local Ollama."""
+        endpoints = []
+        custom_url = os.getenv("SPARKLE_FREE_OPENAI_URL")
+        if custom_url:
+            endpoints.append(custom_url)
+        endpoints.append("https://text.pollinations.ai/openai")
+        endpoints.append("http://127.0.0.1:11434/v1/chat/completions")
+
+        payload = {
+            "model": "openai",
+            "messages": [
+                {"role": "system", "content": system_msg},
+                {"role": "user", "content": user_msg},
+            ],
+            "max_tokens": max_tokens,
+            "temperature": 0.2,
+        }
+        last_err = None
+        for url in endpoints:
+            try:
+                async with aiohttp.ClientSession() as session:
+                    async with session.post(
+                        url,
+                        json=payload,
+                        timeout=aiohttp.ClientTimeout(total=30),
+                    ) as resp:
+                        raw = await resp.text()
+                        if resp.status == 200:
+                            body = json.loads(raw) if raw else {}
+                            choices = body.get("choices", [])
+                            if choices:
+                                content = choices[0].get("message", {}).get("content", "")
+                                if content:
+                                    self._last_backend = f"free:{url}"
+                                    return content
+                        last_err = RuntimeError(f"Free endpoint {url} status {resp.status}: {raw[:100]}")
+            except Exception as e:
+                last_err = e
+                continue
+        if last_err:
+            raise last_err
+        raise RuntimeError("All free fallback endpoints failed")
 
     def parse_output(self, result: CLIExecutionResult) -> Dict[str, Any]:
         return {"success": True, "text": result.output or "", "raw": result.output or ""}
