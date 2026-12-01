@@ -365,8 +365,6 @@ class ErrorHandler:
                 """
                 INSERT INTO agent_error_contexts 
                 (error_id, timestamp, category, severity, message, stack_trace, component, operation, agent_id)
-                INSERT INTO agent_error_contexts 
-                (error_id, timestamp, category, severity, message, stack_trace, component, operation, agent_id)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
                 """,
                 error_info.error_id,
