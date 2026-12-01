@@ -9,6 +9,7 @@ import time
 from typing import List
 
 from src.core.llm_manager.types import TaskType
+from src.core.llm_manager.model_registry import has_real_api_key, has_any_real_api_key
 
 logger = logging.getLogger(__name__)
 
@@ -24,19 +25,19 @@ class RoutingMixin:
     def _build_provider_rotation_order() -> List[str]:
         """API 키가 있는 provider로 로테이션 순서 구성 (설정 모델 provider 우선)."""
         order = []
-        if os.getenv("NVIDIA_API_KEY"):
+        if has_real_api_key("NVIDIA_API_KEY"):
             order.append("nvidia")
-        if os.getenv("OPENROUTER_API_KEY"):
+        if has_real_api_key("OPENROUTER_API_KEY"):
             order.append("openrouter")
-        if os.getenv("GROQ_API_KEY"):
+        if has_real_api_key("GROQ_API_KEY"):
             order.append("groq")
-        if os.getenv("CEREBRAS_API_KEY"):
+        if has_real_api_key("CEREBRAS_API_KEY"):
             order.append("cerebras")
-        if os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY"):
+        if has_real_api_key("GOOGLE_API_KEY") or has_real_api_key("GEMINI_API_KEY"):
             order.append("google")
-        if os.getenv("OPENAI_API_KEY"):
+        if has_real_api_key("OPENAI_API_KEY"):
             order.append("openai")
-        return order or ["google"]
+        return order or ["openai"]
 
 
     def _is_provider_rate_limited(self, provider: str) -> bool:

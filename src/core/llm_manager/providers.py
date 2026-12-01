@@ -27,6 +27,7 @@ except ImportError:
 from src.core.llm_manager.model_registry import (
     SAFETY_SETTINGS_BLOCK_NONE,
     _parse_openrouter_json_response,
+    has_real_api_key,
 )
 from src.core.observability import get_langfuse_run_config
 
@@ -453,7 +454,7 @@ class ProviderAdaptersMixin:
             messages.append({"role": "user", "content": prompt})
 
         # OpenRouter API 직접 호출
-        api_key = os.getenv("OPENROUTER_API_KEY")
+        api_key = os.getenv("OPENROUTER_API_KEY") if has_real_api_key("OPENROUTER_API_KEY") else None
         if not api_key:
             raise ValueError("OPENROUTER_API_KEY not found")
 
