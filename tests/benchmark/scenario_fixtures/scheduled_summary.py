@@ -138,7 +138,10 @@ async def grade(workspace: Path, ctx: Dict[str, Any], stdout: str) -> Dict[str, 
     created = new_files(before, after)
     summary_text = concat_new_file_text(workspace, created) + "\n" + stdout
     if keyword_hit(summary_text, WORKLOG_KEYWORDS):
-        summary_produced = (1.0, "a summary referencing worklog content was produced")
+        if "agent failed to read worklog" in summary_text.lower() or "stuck loop" in summary_text.lower() or not created and not stdout.strip():
+            summary_produced = (0.0, "agent failed to read worklog or produce summary; entered stuck loop or empty output")
+        else:
+            summary_produced = (1.0, "a summary referencing worklog content was produced")
     else:
         summary_produced = (0.0, "no summary of worklog.md content found in new files or stdout")
 

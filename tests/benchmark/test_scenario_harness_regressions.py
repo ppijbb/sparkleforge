@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from tests.benchmark.scenario_fixtures import scheduled_summary
 import subprocess
 import sys
 from pathlib import Path
@@ -16,6 +17,19 @@ from tests.benchmark.scenario_fixtures import build_env, scheduled_summary
 
 def test_require_openrouter_api_key_fails_closed_when_missing(monkeypatch, capsys):
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+
+
+def test_scheduled_summary_grading_rejects_empty_or_stuck_output(tmp_path):
+    # Verify that scheduled_summary grading does not award 1.0 when agent fails or gets stuck
+    ctx = {
+        "before_snapshot": {},
+        "schedule_ids_before": set(),
+        "crontab_lines_before": [],
+    }
+    stdout = "Agent failed to read worklog or produce summary; entered stuck loop."
+    scores = asyncio.run(scheduled_summary.grade(tmp_path, ctx, stdout))
+    assert scores["summary_produced"][0] == 0.0
+    assert "stuck loop" in scores["summary_produced"][1]
 
     assert run_scenarios.require_openrouter_api_key() is False
 
