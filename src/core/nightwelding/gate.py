@@ -26,12 +26,12 @@ REPRO_TEST_PATTERN = re.compile(r"^tests/(?:[^/]+/)*test_[^/]+\.py$")
 # Issue #579: cheap pre-qualification before spending a full reproduce cycle.
 # Issue titles starting with these prefixes are design/planning work, not
 # reproducible bugs, so nightwelding should skip them and route to a human.
-NON_REPRODUCIBLE_TITLE_PREFIXES = ("planning:", "design:", "rfc:", "spike:")
+NON_REPRODUCIBLE_TITLE_PREFIXES = ("planning:", "design:", "rfc:", "spike:", "docs:", "docs(")
 
 # excluded when scanning `git status` for what the LLM's diff actually touched.
 _IGNORED_RUNTIME_FILES = {"sparkleforge.patch"}
 
-_MAX_WRITE_ATTEMPTS = 2
+_MAX_WRITE_ATTEMPTS = 3
 _COLLECT_TIMEOUT_SECONDS = 120
 _PYTEST_TIMEOUT_SECONDS = 300
 
@@ -44,7 +44,7 @@ class ReproResult:
     reason: str = ""
 
 
-def _repro_prompt(issue_context: str, snapshot: str, status: str, extra_context: str = "") -> str:
+def _repro_prompt(issue_context: str, snapshot: str, status: str, extra_context: str = "", relevant_snippets: str = "") -> str:
     return f"""
 You are an autonomous coding agent editing the SparkleForge repository.
 
@@ -74,6 +74,9 @@ Current git status:
 
 Issue context:
 {issue_context}
+
+Relevant file snippets inferred from issue context:
+{relevant_snippets or "None"}
 
 Additional context from a previous failed attempt:
 {extra_context or "None"}
@@ -176,10 +179,39 @@ async def write_reproduction_test(
     snapshot = patch_ops.repo_snapshot(cwd=repo_root)
     status = patch_ops.run(["git", "status", "--short"], cwd=repo_root).stdout
 
+    relevant_snippets = ""
+    try:
+        all_paths = patch_ops.run(["git", "ls-files"], cwd=repo_root).stdout.splitlines()
+        mentioned_files = []
+        for line in issue_context.splitlines():
+            words = line.replace("`", " ").replace("'", " ").replace('"', " ").split()
+            for word in words:
+                clean_word = word.strip(".,:;()[]{}")
+                if clean_word in all_paths and clean_word not in mentioned_files:
+                    mentioned_files.append(clean_word)
+                elif any(clean_word.endswith(ext) for ext in (".py", ".md", ".yaml", ".yml", ".json", ".sh")) and clean_word not in mentioned_files:
+                    matching = [p for p in all_paths if clean_word in p]
+                    for m in matching:
+                        if m not in mentioned_files:
+                            mentioned_files.append(m)
+        
+        snippet_blocks = []
+        for fpath in mentioned_files[:6]:
+            full_path = repo_root / fpath
+            if full_path.is_file():
+                content = full_path.read_text(encoding="utf-8", errors="ignore")
+                lines = content.splitlines()
+                truncated = "\n".join(lines[:120])
+                snippet_blocks.append(f"--- File: {fpath} ---\n{truncated}\n")
+        if snippet_blocks:
+            relevant_snippets = "\n".join(snippet_blocks)
+    except Exception:
+        pass
+
     agent = SparkleLLMAgent()
     extra_context = ""
     for attempt in range(_MAX_WRITE_ATTEMPTS):
-        prompt = _repro_prompt(issue_context, snapshot, status, extra_context)
+        prompt = _repro_prompt(issue_context, snapshot, status, extra_context, relevant_snippets)
         result = await agent.execute_query(
             prompt,
             system_message=(
@@ -209,53 +241,48 @@ async def write_reproduction_test(
             extra_context = f"Previous diff failed to apply:\n{err}\n\nRegenerate a minimal diff that only adds/modifies tests/test_*.py files."
             continue
 
-        break
-    else:
-        return ReproResult(success=False, reason="SparkleForge could not produce an applicable reproduction-test diff after 2 attempts.")
+        all_ok, touched = _touched_test_files(repo_root)
+        if not touched:
+            patch_ops.run(["git", "checkout", "."], cwd=repo_root)
+            extra_context = "Previous reproduction diff touched no files. Regenerate a test file under tests/."
+            continue
+        if not all_ok:
+            patch_ops.run(["git", "checkout", "."], cwd=repo_root)
+            extra_context = f"Previous reproduction diff touched files outside the tests/test_*.py pattern: {touched}. Only touch tests/test_*.py files."
+            continue
 
-    all_ok, touched = _touched_test_files(repo_root)
-    if not touched:
-        return ReproResult(success=False, reason="Reproduction diff touched no files.")
-    if not all_ok:
-        return ReproResult(
-            success=False,
-            reason=f"Reproduction diff touched files outside the tests/test_*.py pattern: {touched}",
+        collect = subprocess.run(
+            [sys.executable, "-m", "pytest", "--collect-only", "tests/", "-q"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=_COLLECT_TIMEOUT_SECONDS,
+            check=False,
         )
+        if collect.returncode != 0:
+            coll_out = (collect.stdout + collect.stderr)[-4000:]
+            patch_ops.run(["git", "checkout", "."], cwd=repo_root)
+            extra_context = f"Previous reproduction test broke test collection with output:\n{coll_out}\n\nFix syntax or import errors in the test."
+            continue
 
-    collect = subprocess.run(
-        [sys.executable, "-m", "pytest", "--collect-only", "tests/", "-q"],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        timeout=_COLLECT_TIMEOUT_SECONDS,
-        check=False,
-    )
-    if collect.returncode != 0:
-        return ReproResult(
-            success=False,
-            test_files=touched,
-            reason="Reproduction test broke test collection for the whole suite.",
-            red_output=(collect.stdout + collect.stderr)[-4000:],
+        red = subprocess.run(
+            [sys.executable, "-m", "pytest", *touched, "-q"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=_PYTEST_TIMEOUT_SECONDS,
+            check=False,
         )
+        if red.returncode == 0:
+            red_out = (red.stdout + red.stderr)[-4000:]
+            patch_ops.run(["git", "checkout", "."], cwd=repo_root)
+            extra_context = f"Previous reproduction test passed against the current repository (it needs to fail red first):\n{red_out}\n\nWrite a test that actively fails against the unpatched code."
+            continue
 
-    red = subprocess.run(
-        [sys.executable, "-m", "pytest", *touched, "-q"],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        timeout=_PYTEST_TIMEOUT_SECONDS,
-        check=False,
-    )
-    if red.returncode == 0:
         return ReproResult(
-            success=False,
+            success=True,
             test_files=touched,
-            reason="Reproduction test passed against the current repository — the issue could not be reproduced.",
             red_output=(red.stdout + red.stderr)[-4000:],
         )
-
-    return ReproResult(
-        success=True,
-        test_files=touched,
-        red_output=(red.stdout + red.stderr)[-4000:],
-    )
+    else:
+        return ReproResult(success=False, reason=f"SparkleForge could not produce a valid failing reproduction test after {_MAX_WRITE_ATTEMPTS} attempts.")
