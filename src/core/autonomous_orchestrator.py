@@ -343,10 +343,11 @@ class AutonomousOrchestrator:
         user_request: str,
         context: Dict[str, Any] = None,
     ) -> Dict[str, Any]:
+        """Legacy alias for execute()."""
+        final_state = await self.execute(user_request, context)
         if final_state is None:
             raise RuntimeError("run_research returned None from execute(); expected a state dictionary")
-        """Legacy alias for execute()."""
-        return await self.execute(user_request, context)
+        return final_state
 
     def ensure_legacy_langgraph_workflow(self) -> None:
         """Backward compatibility helper.
