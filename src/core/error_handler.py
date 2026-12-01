@@ -365,6 +365,8 @@ class ErrorHandler:
                 """
                 INSERT INTO agent_error_contexts 
                 (error_id, timestamp, category, severity, message, stack_trace, component, operation, agent_id)
+                INSERT INTO agent_error_contexts 
+                (error_id, timestamp, category, severity, message, stack_trace, component, operation, agent_id)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
                 """,
                 error_info.error_id,
@@ -381,6 +383,8 @@ class ErrorHandler:
             self.logger.error(f"Failed to log error to Supabase: {e}")
 
     async def _display_error(self, error_info: ErrorInfo):
+        if db is None:
+            return
         """출력 매니저를 통한 에러 표시."""
         try:
             from src.utils.output_manager import OutputLevel, get_output_manager
