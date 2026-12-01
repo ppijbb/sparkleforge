@@ -271,7 +271,11 @@ async def _call_judge(rubric: str, transcript: str, context: str) -> GradeResult
     content = getattr(result, "content", "") or ""
 
     score = 0.0
-    reason = content.strip()[:300] or "judge returned no content"
+    stripped_content = content.strip()
+    if not stripped_content:
+        # Empty or whitespace-only judge response -> mark as inconclusive
+        return 0.0, f"{INCONCLUSIVE_MARKER}judge returned no content"
+    reason = stripped_content[:300]
     for line in content.splitlines():
         if "SCORE=" in line:
             try:
@@ -280,7 +284,7 @@ async def _call_judge(rubric: str, transcript: str, context: str) -> GradeResult
             except (ValueError, IndexError):
                 pass
             if "REASON=" in line:
-                reason = line.split("REASON=", 1)[1].strip()[:300]
+                reason = line.split("REASON=", 1)[1].strip()[:300] or reason
     return score, reason
 
 
