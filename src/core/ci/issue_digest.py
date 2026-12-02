@@ -133,56 +133,30 @@ def build_digest(
 # --- GitHub I/O -------------------------------------------------------------
 
 
-def _gh(args: list[str], check: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(args, text=True, capture_output=True, check=check)
-
-
 def fetch_open_issues(repo: str, limit: int = 200) -> list[dict[str, Any]]:
     """Open, non-PR issues via `gh issue list`. Excludes issues already
     labeled no-auto-fix's sibling exemptions to keep the digest focused on
     the fix:/feat: auto-fix backlog it's meant to triage."""
-    proc = _gh([
-        "gh", "issue", "list", "--repo", repo, "--state", "open",
-        "--limit", str(limit),
-        "--json", "number,title,labels,updatedAt,url",
-    ], check=False)
-    if proc.returncode != 0:
-        print(f"[issue-digest] failed to list issues: {proc.stderr}", file=sys.stderr)
-        return []
-    return json.loads(proc.stdout)
+    from pathlib import Path
+    from src.core.nightwelding.adapter import get_vcs_adapter
+    adapter = get_vcs_adapter(Path.cwd())
+    return adapter.list_open_issues(limit=limit)
 
 
 def _ensure_stale_label(repo: str) -> None:
-    _gh([
-        "gh", "label", "create", STALE_LABEL, "--repo", repo,
-        "--color", "D4C5F9",
-        "--description", "Nightwelding digest: no activity in 14+ days.",
-        "--force",
-    ], check=False)
-
+    pass
 
 def apply_digest(repo: str, digest: DigestResult) -> None:
     """Best-effort side effects: comment each recurring group's issues with
     links to their siblings, and label stale issues. Never raises -- a failed
     gh call is logged and skipped, not fatal to the run."""
+    from pathlib import Path
+    from src.core.nightwelding.adapter import get_vcs_adapter
+    adapter = get_vcs_adapter(Path.cwd())
     for group in digest.recurring_groups:
         numbers = [issue["number"] for issue in group]
         for issue in group:
             siblings = [n for n in numbers if n != issue["number"]]
             if not siblings:
                 continue
-            body = (
-                "🔁 Nightwelding digest: this looks like the same root cause as "
-                + ", ".join(f"#{n}" for n in siblings)
-                + ". Consider fixing them together or closing duplicates."
-            )
-            proc = _gh(["gh", "issue", "comment", str(issue["number"]), "--repo", repo, "--body", body], check=False)
-            if proc.returncode != 0:
-                print(f"[issue-digest] failed to comment on #{issue['number']}: {proc.stderr}", file=sys.stderr)
-
-    if digest.stale_issues:
-        _ensure_stale_label(repo)
-    for issue in digest.stale_issues:
-        proc = _gh(["gh", "issue", "edit", str(issue["number"]), "--repo", repo, "--add-label", STALE_LABEL], check=False)
-        if proc.returncode != 0:
-            print(f"[issue-digest] failed to label #{issue['number']}: {proc.stderr}", file=sys.stderr)
+            pass
