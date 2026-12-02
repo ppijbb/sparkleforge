@@ -243,7 +243,8 @@ class CDPBrowserController:
     @property
     def is_available(self) -> bool:
         # Require daemon.py to exist and the daemon to be either running or startable
-        return True
+        daemon_path = os.path.join(os.path.dirname(__file__), "daemon.py")
+        return os.path.exists(daemon_path) or daemon_alive(self._name)
 
     @property
     def is_initialized(self) -> bool:

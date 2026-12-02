@@ -1,3 +1,4 @@
+import os
 import logging
 import shutil
 import subprocess
@@ -87,8 +88,11 @@ class OSControl:
             except Exception as e:
                 logger.debug(f"OSControl (xdotool): click failed: {e}")
 
-        logger.warning(f"OSControl: Click at ({x}, {y}) mocked (no GUI automation libraries available)")
-        return True
+        if os.environ.get("SPARKLEFORGE_DRY_RUN", "").lower() in ("1", "true", "yes") or os.environ.get("SPARKLEFORGE_MOCK_ACTUATION", "").lower() in ("1", "true", "yes"):
+            logger.warning(f"OSControl: Click at ({x}, {y}) mocked (dry-run mode enabled)")
+            return True
+        logger.error(f"OSControl: Click at ({x}, {y}) failed - no GUI automation backend available (pyautogui/xdotool missing or display unavailable)")
+        raise RuntimeError("OSControl capability error: no GUI automation backend available. Install pyautogui or xdotool, or set SPARKLEFORGE_DRY_RUN=1 for testing.")
 
     async def type_text(self, text: str) -> bool:
         """Type a string at the current focus location."""
@@ -113,8 +117,11 @@ class OSControl:
             except Exception as e:
                 logger.debug(f"OSControl (xdotool): write failed: {e}")
 
-        logger.warning(f"OSControl: Typing mocked (no GUI automation libraries available)")
-        return True
+        if os.environ.get("SPARKLEFORGE_DRY_RUN", "").lower() in ("1", "true", "yes") or os.environ.get("SPARKLEFORGE_MOCK_ACTUATION", "").lower() in ("1", "true", "yes"):
+            logger.warning(f"OSControl: Typing mocked (dry-run mode enabled)")
+            return True
+        logger.error(f"OSControl: Typing failed - no GUI automation backend available (pyautogui/xdotool missing or display unavailable)")
+        raise RuntimeError("OSControl capability error: no GUI automation backend available. Install pyautogui or xdotool, or set SPARKLEFORGE_DRY_RUN=1 for testing.")
 
     async def drag_to(self, x: int, y: int) -> bool:
         """Drag from current position to (x, y)."""
@@ -139,5 +146,8 @@ class OSControl:
             except Exception as e:
                 logger.debug(f"OSControl (xdotool): drag failed: {e}")
 
-        logger.warning(f"OSControl: Drag to ({x}, {y}) mocked (no GUI automation libraries available)")
-        return True
+        if os.environ.get("SPARKLEFORGE_DRY_RUN", "").lower() in ("1", "true", "yes") or os.environ.get("SPARKLEFORGE_MOCK_ACTUATION", "").lower() in ("1", "true", "yes"):
+            logger.warning(f"OSControl: Drag to ({x}, {y}) mocked (dry-run mode enabled)")
+            return True
+        logger.error(f"OSControl: Drag to ({x}, {y}) failed - no GUI automation backend available (pyautogui/xdotool missing or display unavailable)")
+        raise RuntimeError("OSControl capability error: no GUI automation backend available. Install pyautogui or xdotool, or set SPARKLEFORGE_DRY_RUN=1 for testing.")

@@ -195,6 +195,10 @@ def _get_pyautogui():
     """Return the lazily initialized pyautogui module."""
     _ensure_display()
     if _pyautogui is None:
+        if os.environ.get("SPARKLEFORGE_DRY_RUN", "").lower() in ("1", "true", "yes") or os.environ.get("SPARKLEFORGE_MOCK_ACTUATION", "").lower() in ("1", "true", "yes"):
+            # Return a mock object if dry-run/mock flag is enabled
+            class MockPyAutoGUI:
+                def __getattr__(self, name): return lambda *a, **kw: True
         raise RuntimeError("pyautogui is not available. Install with: pip install pyautogui")
     return _pyautogui
 
