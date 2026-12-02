@@ -8,9 +8,8 @@ import logging
 import os
 import sys
 from datetime import datetime
-from typing import Any, Dict
-import sys
 from pathlib import Path
+from typing import Any, Dict
 
 from src.core.orchestrator import create_orchestrator_graph
 from src.core.researcher_config import (
@@ -332,7 +331,9 @@ class AutonomousOrchestrator:
             if supabase_handler:
                 try:
                     root_logger.removeHandler(supabase_handler)
-                    from src.utils.supabase_realtime_logger import stop_supabase_logger_worker
+                    from src.utils.supabase_realtime_logger import (
+                        stop_supabase_logger_worker,
+                    )
                     stop_supabase_logger_worker()
                     logger.debug(f"Unregistered SupabaseRealtimeHandler for session '{objective_id}'")
                 except Exception as cleanup_err:
@@ -343,10 +344,11 @@ class AutonomousOrchestrator:
         user_request: str,
         context: Dict[str, Any] = None,
     ) -> Dict[str, Any]:
+        """Legacy alias for execute()."""
+        final_state = await self.execute(user_request, context)
         if final_state is None:
             raise RuntimeError("run_research returned None from execute(); expected a state dictionary")
-        """Legacy alias for execute()."""
-        return await self.execute(user_request, context)
+        return final_state
 
     def ensure_legacy_langgraph_workflow(self) -> None:
         """Backward compatibility helper.

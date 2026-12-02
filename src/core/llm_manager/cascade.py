@@ -227,6 +227,8 @@ class CascadeMixin:
             return await self._execute_nvidia_model(model_name, prompt, system_message, **kwargs)
         elif model_provider == "cerebras":
             return await self._execute_cerebras_model(model_name, prompt, system_message, **kwargs)
+        elif model_provider == "free":
+            return await self._execute_free_model(model_name, prompt, system_message, **kwargs)
         else:
             raise ValueError(f"Unknown provider: {model_provider}")
 
@@ -419,6 +421,10 @@ class CascadeMixin:
                     )
                 elif provider == "nvidia":
                     result = await self._execute_nvidia_model(
+                        fallback_model, prompt, system_message, **kwargs
+                    )
+                elif provider == "free":
+                    result = await self._execute_free_model(
                         fallback_model, prompt, system_message, **kwargs
                     )
                 elif provider == "claude":
