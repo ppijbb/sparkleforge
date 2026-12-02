@@ -137,6 +137,8 @@ def load_scenarios(only_id: str | None = None) -> List[Dict[str, Any]]:
     for path in sorted(SCENARIOS_DIR.glob("*.yaml")):
         with open(path, encoding="utf-8") as f:
             spec = yaml.safe_load(f)
+        if not spec:
+            continue
         spec["_path"] = str(path)
         if only_id and spec.get("id") != only_id:
             continue

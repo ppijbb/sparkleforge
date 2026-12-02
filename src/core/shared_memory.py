@@ -122,6 +122,21 @@ class LRUCache:
     def cleanup_expired(self) -> int:
         """Remove expired items and return count removed."""
         if self.ttl_seconds is None:
+        """Remove expired or cold items and return count removed."""
+        with self.lock:
+            # Evict bottom 20% if cache is full to maintain memory headroom under high load
+            removed_count = 0
+            if self.max_size and len(self.cache) >= self.max_size:
+                evict_count = max(1, self.max_size // 5)
+                for _ in range(evict_count):
+                    if self.cache:
+                        oldest_key = next(iter(self.cache))
+                        del self.cache[oldest_key]
+                        removed_count += 1
+
+        if self.ttl_seconds is None:
+            return removed_count
+
             return 0
 
         with self.lock:

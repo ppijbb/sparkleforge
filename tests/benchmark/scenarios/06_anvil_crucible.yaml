@@ -1,0 +1,15 @@
+id: anvil_crucible
+name: "Anvil Crucible: 1,000-Subagent Concurrency & Memory Governor Test"
+fixture: anvil_crucible
+user_query: "Execute high-concurrency crucible benchmark with 1,000 subagents and verify zero database locks."
+timeout_s: 180
+weights:
+  zero_lock_errors: 0.4
+  completion_rate: 0.4
+  bounded_rss: 0.2
+judge_rubric: |
+  Evaluate whether the 1,000 concurrent subagent run successfully finished without raising
+  sqlite3.OperationalError: database is locked, whether memory was properly reclaimed via the
+  MemoryGovernor, and whether RSS stayed well within watermarks.
+eval_criteria:
+  - "Zero sqlite3.OperationalError: database is locked errors across 1,000 concurrent tasks."

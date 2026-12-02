@@ -116,6 +116,77 @@ class TaskInfo:
     metadata: Dict[str, Any] = field(default_factory=dict)
 
 
+class MemoryGovernor:
+    """Automated memory governor monitoring RSS, token windows, cache hit rates,
+    and subagent lifecycle events with watermark-based compaction and backpressure.
+    """
+    def __init__(self, rss_watermark_pct: float = 70.0, backpressure_watermark_pct: float = 85.0):
+        self.rss_watermark_pct = rss_watermark_pct
+        self.backpressure_watermark_pct = backpressure_watermark_pct
+        self._subagent_admission_queue: asyncio.Queue | None = None
+        self.lock = asyncio.Lock()
+
+    def get_process_rss_mb(self) -> float:
+        try:
+            import psutil
+            process = psutil.Process(os.getpid())
+            return process.memory_info().rss / (1024 * 1024)
+        except Exception:
+            return 0.0
+
+    def check_memory_watermarks(self, shared_memory: Any = None) -> str:
+        """Check watermarks and trigger compaction or backpressure if needed."""
+        rss = self.get_process_rss_mb()
+        # Assume a nominal container/system limit or evaluate relative to typical limits (e.g., 4096MB)
+        limit_mb = float(os.getenv("SPARKLEFORGE_MAX_RSS_MB", "4096"))
+        pct = (rss / limit_mb) * 100.0 if limit_mb > 0 else 0.0
+
+        if pct >= self.backpressure_watermark_pct:
+            logger.warning(f"🚨 Memory pressure at {pct:.1f}% RSS — applying subagent admission backpressure.")
+            return "backpressure"
+        elif pct >= self.rss_watermark_pct:
+            logger.info(f"⚠️ Memory pressure at {pct:.1f}% RSS — compacting L1 working context and evicting cold cache entries.")
+            if shared_memory:
+                try:
+                    shared_memory.global_cache.cleanup_expired()
+                    for sc in shared_memory.session_caches.values():
+                        sc.cleanup_expired()
+                except Exception:
+                    pass
+            return "compact"
+        return "normal"
+
+    async def admit_subagent(self, coro_factory, max_queue_size: int = 500) -> Any:
+        """Bounded asyncio.Queue admission backpressure on new subagent spawns."""
+        if self._subagent_admission_queue is None:
+            self._subagent_admission_queue = asyncio.Queue(maxsize=max_queue_size)
+        
+        # Check watermarks before admission
+        status = self.check_memory_watermarks()
+        if status == "backpressure":
+            # Delay admission slightly or apply backpressure
+            await asyncio.sleep(0.05)
+
+        await self._subagent_admission_queue.put(1)
+        try:
+            return await coro_factory()
+        finally:
+            try:
+                self._subagent_admission_queue.get_nowait()
+                self._subagent_admission_queue.task_done()
+            except Exception:
+                pass
+
+    def release_subagent_frame(self, session_id: str, task_id: str, session_control: Any) -> None:
+        """Immediately release and GC finished/cancelled subagent state frames and task handles."""
+        if session_id in session_control.session_tasks and task_id in session_control.session_tasks[session_id]:
+            del session_control.session_tasks[session_id][task_id]
+        # Force garbage collection hint
+        import gc
+        gc.collect()
+        logger.debug(f"Reclaimed subagent state frame for session={session_id}, task={task_id}")
+
+
 class SessionControl:
     """세션 제어 및 백오피스 시스템."""
 
@@ -144,6 +215,7 @@ class SessionControl:
 
         logger.info("SessionControl initialized")
         self.default_quota = SessionQuota.from_env()
+        self.memory_governor = MemoryGovernor()
 
     async def search_sessions(
         self,

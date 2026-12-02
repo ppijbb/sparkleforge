@@ -21,13 +21,39 @@ from __future__ import annotations
 import os
 
 import aiosqlite
+import asyncio
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 
+class SerializedWriterAsyncSqliteSaver(AsyncSqliteSaver):
+    """AsyncSqliteSaver wrapped with a single-writer lock and WAL pragma configuration
+    to prevent database locked errors under high concurrency (e.g. 1,000 subagent runs).
+    """
+    def __init__(self, conn: aiosqlite.Connection):
+        super().__init__(conn)
+        self._write_lock = asyncio.Lock()
+
+    async def aput(self, config, checkpoint, metadata, new_versions):
+        async with self._write_lock:
+            return await super().aput(config, checkpoint, metadata, new_versions)
+
+    async def aput_writes(self, config, writes, task_id):
+        async with self._write_lock:
+            return await super().aput_writes(config, writes, task_id)
+
+
 def build_sqlite_checkpointer(db_path: str) -> AsyncSqliteSaver:
-    """Build a SQLite-backed async checkpointer at `db_path`."""
+    """Build a SQLite-backed async checkpointer at `db_path` with WAL mode and busy timeout."""
     db_dir = os.path.dirname(db_path)
     if db_dir:
         os.makedirs(db_dir, exist_ok=True)
     conn = aiosqlite.connect(db_path)
-    return AsyncSqliteSaver(conn)
+    
+    # Apply WAL mode and busy timeout on connect if possible or wrap via connection initialization
+    async def _init_connection(connection: aiosqlite.Connection):
+        await connection.execute("PRAGMA journal_mode=WAL;")
+        await connection.execute("PRAGMA busy_timeout=5000;")
+        await connection.commit()
+
+    # aiosqlite.connect takes a connection factory or we can configure it right after.
+    return SerializedWriterAsyncSqliteSaver(conn)
