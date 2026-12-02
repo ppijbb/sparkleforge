@@ -360,11 +360,12 @@ class ErrorHandler:
         """Supabase agent_error_contexts 테이블에 에러 기록."""
         try:
             from src.core.db.database_driver import get_db_driver
+
             db = get_db_driver()
+            if db is None:
+                return
             await db.execute(
                 """
-                INSERT INTO agent_error_contexts 
-                (error_id, timestamp, category, severity, message, stack_trace, component, operation, agent_id)
                 INSERT INTO agent_error_contexts 
                 (error_id, timestamp, category, severity, message, stack_trace, component, operation, agent_id)
                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -377,14 +378,12 @@ class ErrorHandler:
                 error_info.stack_trace,
                 error_info.context.component if error_info.context else None,
                 error_info.context.operation if error_info.context else None,
-                error_info.context.agent_id if error_info.context else None
+                error_info.context.agent_id if error_info.context else None,
             )
         except Exception as e:
             self.logger.error(f"Failed to log error to Supabase: {e}")
 
     async def _display_error(self, error_info: ErrorInfo):
-        if db is None:
-            return
         """출력 매니저를 통한 에러 표시."""
         try:
             from src.utils.output_manager import OutputLevel, get_output_manager

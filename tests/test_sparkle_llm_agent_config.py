@@ -209,3 +209,48 @@ async def test_google_genai_skips_thought_parts_and_concatenates_text(monkeypatc
     output = await agent._call_google_genai("fix bug", "system", max_tokens=4096)
     assert output == "diff --git a/foo.py b/foo.py\n--- a/foo.py\n+++ b/foo.py\n"
     assert "internal reasoning" not in output
+
+
+async def test_zero_key_and_placeholder_keys_use_free_fallback(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "your_openrouter_api_key_here")
+    monkeypatch.setenv("GOOGLE_API_KEY", "your_google_api_key_here")
+    monkeypatch.setenv("NVIDIA_API_KEY", "")
+    monkeypatch.delenv("SPARKLE_LLM_PRIMARY", raising=False)
+
+    agent = SparkleLLMAgent()
+    assert agent._api_key == ""
+    assert agent._google_key == ""
+    assert agent._nvidia_key == ""
+    assert agent._primary == "free"
+
+    async def _fake_keyless(url, model, user_msg, system_msg, max_tokens):
+        return "free tier answer", "gpt-6-luna-classic"
+
+    monkeypatch.setattr(agent, "_call_keyless_openai_endpoint", _fake_keyless)
+
+    result = await agent.execute_query("hello without keys")
+    assert result["success"] is True
+    assert result["response"] == "free tier answer"
+    assert result["metadata"]["backend"] == "free:gpt-6-luna-classic"
+
+
+async def test_openrouter_chain_discovers_live_free_models_on_404(monkeypatch):
+    agent = _agent_with_keys(monkeypatch, openrouter=True, nvidia=False, google=False)
+    called_models = []
+
+    async def _fake_single(model, user_msg, system_msg, max_tokens):
+        called_models.append(model)
+        if model == "vendor/live-discovered:free":
+            agent._last_backend = f"openrouter:{model}"
+            return "discovered ok"
+        raise RuntimeError(f"OpenRouter 404: {model} not found")
+
+    async def _fake_discover():
+        return ["vendor/live-discovered:free"]
+
+    monkeypatch.setattr(agent, "_call_openrouter_single", _fake_single)
+    monkeypatch.setattr(agent, "_discover_openrouter_free_models", _fake_discover)
+
+    out = await agent._call_openrouter_chain("q", "sys", 512)
+    assert out == "discovered ok"
+    assert "vendor/live-discovered:free" in called_models
