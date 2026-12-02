@@ -280,6 +280,10 @@ class SharedMemory:
             logger.error(f"Failed to write memory: {e}")
             return False
 
+    def evict_cold_entries(self) -> int:
+        cleaned = self.global_cache.cleanup_expired()
+        return cleaned
+
     def _periodic_cleanup(self) -> None:
         """Perform periodic cleanup of expired items."""
         current_time = datetime.now().timestamp()

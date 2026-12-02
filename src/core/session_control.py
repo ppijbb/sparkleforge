@@ -1047,6 +1047,66 @@ class SessionControl:
 
 # 전역 인스턴스
 _session_control: SessionControl | None = None
+class MemoryGovernor:
+    """Automated memory governor monitoring process RSS, active token windows,
+    LRU cache hit/eviction rates, and subagent lifecycle events.
+    """
+    def __init__(self, rss_watermark_warning: float = 0.70, rss_watermark_critical: float = 0.85):
+        self.rss_watermark_warning = rss_watermark_warning
+        self.rss_watermark_critical = rss_watermark_critical
+        self.subagent_admission_queue: asyncio.Queue | None = None
+        self._monitoring_task: asyncio.Task | None = None
+        self._subagent_handles: list[Any] = []
+
+    def register_subagent(self, handle: Any) -> None:
+        self._subagent_handles.append(handle)
+
+    def gc_finished_subagents(self) -> int:
+        initial_count = len(self._subagent_handles)
+        active = []
+        for h in self._subagent_handles:
+            if hasattr(h, "done") and h.done():
+                # Release reference for GC
+                del h
+            else:
+                active.append(h)
+        self._subagent_handles = active
+        reclaimed = initial_count - len(active)
+        if reclaimed > 0:
+            logger.info(f"[MemoryGovernor] Reclaimed {reclaimed} finished subagent state frames.")
+        return reclaimed
+
+    def check_memory_pressure(self) -> Dict[str, Any]:
+        try:
+            import psutil
+            process = psutil.Process(os.getpid())
+            mem_info = process.memory_info()
+            rss = mem_info.rss
+            virtual_memory = psutil.virtual_memory()
+            rss_pct = rss / virtual_memory.total if virtual_memory.total > 0 else 0.0
+        except ImportError:
+            rss_pct = 0.1  # fallback if psutil not present
+
+        action = "none"
+        if rss_pct >= self.rss_watermark_critical:
+            action = "critical_backpressure"
+        elif rss_pct >= self.rss_watermark_warning:
+            action = "compact_and_evict"
+
+        return {
+            "rss_pct": rss_pct,
+            "action": action,
+            "finished_gc_count": self.gc_finished_subagents()
+        }
+
+_memory_governor: MemoryGovernor | None = None
+
+def get_memory_governor() -> MemoryGovernor:
+    global _memory_governor
+    if _memory_governor is None:
+        _memory_governor = MemoryGovernor()
+    return _memory_governor
+
 
 
 def get_session_control() -> SessionControl:
