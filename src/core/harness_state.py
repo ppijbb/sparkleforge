@@ -21,6 +21,8 @@ class TaskState(TypedDict):
     result: Any | None
     error: str | None
     execution_time: float
+    paged_handle: str | None
+    delta_summary: str | None
 
 
 class WorkflowState(TypedDict):
@@ -35,6 +37,7 @@ class WorkflowState(TypedDict):
     completed_task_ids: Set[str]
     failed_task_ids: Set[str]
     final_output: str | None
+    cow_reference_handle: str | None
 
 
 class ContextState(TypedDict):
@@ -144,6 +147,7 @@ def create_initial_harness_state(
             "completed_task_ids": set(),
             "failed_task_ids": set(),
             "final_output": None,
+            "cow_reference_handle": None,
         },
         "context": {
             "domain": None,

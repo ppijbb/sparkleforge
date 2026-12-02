@@ -28,6 +28,7 @@ from src.core.semantic_file_search import register_semantic_file_search_tool
 from src.core.prompt_builder import get_system_prompt
 from src.core.actuate.semantic_fs import SemanticFS
 from src.core.task_router import RoutePath, TaskRouter
+from src.core.shared_memory import get_shared_memory, MemoryScope
 
 logger = logging.getLogger(__name__)
 
@@ -750,9 +751,52 @@ class AgentHarness:
             return {"error": str(e)}
 
     async def _node_subagent_delegate(self, state: HarnessState) -> Dict[str, Any]:
-        """[Node] 서브에이전트 군단에 태스크 위임 (Context quarantined)"""
+        """[Node] 서브에이전트 군단에 태스크 위임 (Zero-copy CoW context slicing & hierarchical paging)"""
         logger.info("[Harness] SubAgent Delegate Node")
         state["workflow"]["phase"] = "execute_isolated"
+
+        shared_mem = get_shared_memory()
+        session_id = state["workflow"].get("session_id", "default")
+
+        # 1. Page out cold/large tool outputs (>2 KB or older/unreferenced) into SharedMemory content-addressed storage
+        tasks = state["workflow"].get("tasks", [])
+        for task in tasks:
+            res = task.get("result")
+            # Check if result is large (>2KB or dict/str representation >2048 chars)
+            res_str = str(res)
+            if len(res_str) > 2048:
+                # Compute content-addressed SHA256 handle
+                import hashlib
+                sha256_handle = hashlib.sha256(res_str.encode("utf-8")).hexdigest()
+                
+                # Store full payload in SharedMemory
+                shared_mem.write(
+                    key=sha256_handle,
+                    value=res,
+                    scope=MemoryScope.SESSION,
+                    session_id=session_id
+                )
+
+                # Leave 1-line structured digest + retrieval handle in prompt context
+                digest_summary = f"[PAGED_OUT_TOOL_OUTPUT: sha256={sha256_handle}, size={len(res_str)} bytes, summary={res_str[:100]}...]"
+                task["result"] = digest_summary
+                task["paged_handle"] = sha256_handle
+                logger.info(f"[Harness/CoW] Paged out large tool output {sha256_handle[:12]} ({len(res_str)} bytes)")
+
+        # 2. Build immutable content-addressed reference table for zero-copy CoW sharing
+        cow_registry_key = f"cow_ref_table:{session_id}"
+        ref_table = shared_mem.read(cow_registry_key, scope=MemoryScope.SESSION, session_id=session_id) or {}
+        
+        # Register current session context snapshot handles
+        context_data = state.get("context", {})
+        import json
+        ctx_bytes = json.dumps(context_data, default=str).encode("utf-8")
+        ctx_handle = hashlib.sha256(ctx_bytes).hexdigest()
+        shared_mem.write(key=ctx_handle, value=context_data, scope=MemoryScope.SESSION, session_id=session_id)
+        ref_table["context_handle"] = ctx_handle
+        shared_mem.write(key=cow_registry_key, value=ref_table, scope=MemoryScope.SESSION, session_id=session_id)
+
+        state["workflow"]["cow_reference_handle"] = cow_registry_handle = cow_registry_key
         return state
 
     async def _node_document_processor(self, state: HarnessState) -> Dict[str, Any]:

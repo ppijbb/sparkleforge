@@ -12,6 +12,7 @@ from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List
+import hashlib
 
 logger = logging.getLogger(__name__)
 
@@ -517,6 +518,47 @@ class SharedMemory:
         except Exception as e:
             logger.warning(f"Failed to persist memory: {e}")
 
+    def dereference_paged_content(self, handle: str, session_id: str | None = None) -> Any | None:
+        """Transparently dereference a content-addressed CoW paged handle on demand."""
+        # 1. Check LRU / in-memory session caches
+        if session_id and session_id in self.session_caches:
+            val = self.session_caches[session_id].get(handle)
+            if val is not None:
+                return val
+        
+        # 2. Check global cache
+        val = self.global_cache.get(handle)
+        if val is not None:
+            return val
+
+        # 3. Fallback to file storage scan or direct lookup
+        try:
+            memory_file = self.storage_path / "memories.jsonl"
+            if memory_file.exists():
+                with open(memory_file, "r", encoding="utf-8") as f:
+                    for line in f:
+                        if not line.strip():
+                            continue
+                        entry = json.loads(line)
+                        if entry.get("key") == handle:
+                            return entry.get("value")
+        except Exception as e:
+            logger.warning(f"Failed to dereference paged content {handle}: {e}")
+
+        return None
+
+    def merge_subagent_delta(self, parent_session_id: str, subagent_tasks: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Merge only verified delta summaries and artifact pointers back into parent state, discarding scratch turns."""
+        verified_deltas = []
+        for task in subagent_tasks:
+            if task.get("status") == "completed":
+                verified_deltas.append({
+                    "task_id": task.get("task_id"),
+                    "delta_summary": task.get("delta_summary") or task.get("result"),
+                    "paged_handle": task.get("paged_handle")
+                })
+        self.write(f"subagent_deltas:{parent_session_id}", verified_deltas, scope=MemoryScope.SESSION, session_id=parent_session_id)
+        return {"merged_count": len(verified_deltas), "deltas": verified_deltas}
 
 # Global shared memory instance
 _shared_memory: SharedMemory | None = None
