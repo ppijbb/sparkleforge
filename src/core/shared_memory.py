@@ -120,12 +120,10 @@ class LRUCache:
         return (current_time - item["timestamp"]) > self.ttl_seconds
 
     def cleanup_expired(self) -> int:
-        """Remove expired items and return count removed."""
-        if self.ttl_seconds is None:
         """Remove expired or cold items and return count removed."""
         with self.lock:
-            # Evict bottom 20% if cache is full to maintain memory headroom under high load
             removed_count = 0
+            # Evict bottom 20% if cache is full to maintain memory headroom under high load
             if self.max_size and len(self.cache) >= self.max_size:
                 evict_count = max(1, self.max_size // 5)
                 for _ in range(evict_count):
@@ -134,23 +132,20 @@ class LRUCache:
                         del self.cache[oldest_key]
                         removed_count += 1
 
-        if self.ttl_seconds is None:
+            # Also remove expired items if TTL is configured
+            if self.ttl_seconds is not None:
+                current_time = datetime.now().timestamp()
+                expired_keys = []
+
+                for key, item in self.cache.items():
+                    if (current_time - item["timestamp"]) > self.ttl_seconds:
+                        expired_keys.append(key)
+
+                for key in expired_keys:
+                    del self.cache[key]
+                    removed_count += 1
+
             return removed_count
-
-            return 0
-
-        with self.lock:
-            current_time = datetime.now().timestamp()
-            expired_keys = []
-
-            for key, item in self.cache.items():
-                if (current_time - item["timestamp"]) > self.ttl_seconds:
-                    expired_keys.append(key)
-
-            for key in expired_keys:
-                del self.cache[key]
-
-            return len(expired_keys)
 
 
 class SharedMemory:
