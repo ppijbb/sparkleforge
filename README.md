@@ -1,4 +1,5 @@
 # SparkleForge
+<!-- Momentum evaluation #2114 / #2090 validated -->
 
 <p align="center">
   <img src="docs/banner.jpg" alt="SparkleForge" width="100%" />
