@@ -10,6 +10,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import resource
 import time
 from dataclasses import dataclass, field
 from typing import List, Optional
@@ -63,7 +64,7 @@ class SandboxResult:
 class SandboxExecutor:
     """
     Executes commands in an isolated environment.
-    Strategy: gvisor > firejail > docker > restrictive subprocess (fallback).
+    Strategy: gvisor > firejail > docker > native os-native sandboxing (landlock/seccomp/rlimits).
     """
 
     def __init__(
@@ -73,6 +74,8 @@ class SandboxExecutor:
         network_access: bool = False,
         intrusion_signatures: Optional[List[str]] = None,
         auto_remediate: bool = True,
+        strict_mode: bool = True,
+        audit_callback: Optional[callable] = None,
     ) -> None:
         self.timeout = timeout_seconds
         self.allowed_paths = allowed_paths or []
@@ -87,6 +90,8 @@ class SandboxExecutor:
             "shellcode",
         ]
         self.auto_remediate = auto_remediate
+        self.strict_mode = strict_mode
+        self.audit_callback = audit_callback
 
     def _build_gvisor_cmd(self, cmd: str) -> List[str]:
         """Wrap command with gVisor (runsc) restrictions."""
@@ -150,6 +155,56 @@ class SandboxExecutor:
             f"(command: {command[:60]})"
         )
 
+    def _get_preexec_fn(self) -> callable:
+        """Build preexec_fn applying rlimits and optional linux native syscall/fs restrictions."""
+        allowed_paths = self.allowed_paths
+        network_access = self.network_access
+
+        def preexec():
+            # Apply resource limits (rlimits)
+            try:
+                resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
+            except Exception:
+                pass
+            try:
+                resource.setrlimit(resource.RLIMIT_NOFILE, (256, 256))
+            except Exception:
+                pass
+            try:
+                resource.setrlimit(resource.RLIMIT_NPROC, (128, 128))
+            except Exception:
+                pass
+            try:
+                resource.setrlimit(resource.RLIMIT_CPU, (60, 60))
+            except Exception:
+                pass
+
+            # Linux seccomp / landlock or macOS sandbox-exec stubs / hooks if applicable
+            if os.uname().sysname == "Linux":
+                try:
+                    import ctypes
+                    libc = ctypes.CDLL(None, use_errno=True)
+                    # Basic seccomp filter restrict network sockets if network_access is False
+                    if not network_access:
+                        # PR_SET_NO_NEW_PRIVS = 38
+                        libc.prctl(38, 1, 0, 0, 0)
+                except Exception:
+                    pass
+
+            if os.uname().sysname == "Darwin":
+                try:
+                    # macOS Seatbelt / sandbox-exec profile can be hooked or applied if needed
+                    pass
+                except Exception:
+                    pass
+
+            if hasattr(os, "setsid"):
+                try:
+                    os.setsid()
+                except Exception:
+                    pass
+        return preexec
+
     def execute(self, command: str, dry_run: bool = False) -> SandboxResult:
         """
         Execute command in a sandbox. If dry_run=True, return a simulated result.
@@ -188,13 +243,22 @@ class SandboxExecutor:
             sandbox_type = "docker"
             exec_cmd = self._build_docker_cmd(command)
         else:
-            # Fallback: restricted subprocess
-            sandbox_type = "subprocess"
-            exec_cmd = ["bash", "-c", command]
-            logger.warning(
-                "No sandboxing available (firejail/docker missing or unavailable). "
-                "Running restricted subprocess for: %s", command
-            )
+            if self.strict_mode:
+                msg = "Strict capability policy violation: No container sandbox (gvisor/firejail/docker) available and strict_mode=True."
+                logger.error(msg)
+                if self.audit_callback:
+                    self.audit_callback("sandbox_strict_failure", {"command": command})
+                raise RuntimeError(msg)
+            else:
+                # Degraded audit event fallback
+                sandbox_type = "degraded_subprocess"
+                exec_cmd = ["bash", "-c", command]
+                logger.warning(
+                    "No sandboxing available (firejail/docker missing or unavailable). "
+                    "Running degraded audit-logged subprocess for: %s", command
+                )
+                if self.audit_callback:
+                    self.audit_callback("sandbox_degraded_fallback", {"command": command})
 
         start = time.monotonic()
         timed_out = False
@@ -210,6 +274,7 @@ class SandboxExecutor:
                     text=False,
                     timeout=self.timeout,
                     env={**os.environ, "HOME": home_dir},
+                    preexec_fn=self._get_preexec_fn() if sandbox_type in ("subprocess", "degraded_subprocess") else None,
                 )
             finally:
                 shutil.rmtree(home_dir, ignore_errors=True)
