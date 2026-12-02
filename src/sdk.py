@@ -67,8 +67,11 @@ _job_store_file_lock = threading.Lock()
 # dropped the next time any job is persisted.
 _JOB_STORE_TTL_DAYS = 30
 
+# #2099: configurable max in-memory cap for terminal jobs
+_MAX_IN_MEMORY_JOBS = int(os.getenv("SPARKLEFORGE_MAX_IN_MEMORY_JOBS", "1000"))
 
-def _prune_expired_jobs(store: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+
+def _prune_expired_jobs(store: Dict[str, Dict[str, Any]], max_capacity: Optional[int] = None) -> Dict[str, Dict[str, Any]]:
     cutoff = datetime.now(timezone.utc) - timedelta(days=_JOB_STORE_TTL_DAYS)
     pruned: Dict[str, Dict[str, Any]] = {}
     for jid, job in store.items():
@@ -80,7 +83,29 @@ def _prune_expired_jobs(store: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str,
             except (ValueError, TypeError):
                 pass
         pruned[jid] = job
+
+    if max_capacity is not None and len(pruned) > max_capacity:
+        # Evict excess terminal jobs, keeping active (pending/running) jobs and newest completed/failed jobs
+        active_jobs = {k: v for k, v in pruned.items() if v.get("status") in ("pending", "running")}
+        terminal_jobs = {k: v for k, v in pruned.items() if v.get("status") not in ("pending", "running")}
+        
+        # Sort terminal jobs by completed_at or fallback
+        def _sort_key(item: tuple[str, Dict[str, Any]]) -> str:
+            return str(item[1].get("completed_at") or item[1].get("submitted_at") or "")
+
+        sorted_terminals = sorted(terminal_jobs.items(), key=_sort_key, reverse=True)
+        
+        allowed_terminal_count = max(0, max_capacity - len(active_jobs))
+        retained_terminals = dict(sorted_terminals[:allowed_terminal_count])
+        
+        combined = {**active_jobs, **retained_terminals}
+        pruned = combined
     return pruned
+
+
+def _prune_in_memory_jobs() -> None:
+    global _jobs
+    _jobs = _prune_expired_jobs(_jobs, max_capacity=_MAX_IN_MEMORY_JOBS)
 
 
 def _load_job_store() -> Dict[str, Dict[str, Any]]:
@@ -311,6 +336,7 @@ async def _execute_job(job_id: str, topic: str, user_id: Optional[str] = None) -
         _jobs[job_id]["completed_at"] = completed_at
         await asyncio.to_thread(_persist_job, job_id)
         _job_tasks.pop(job_id, None)
+        _prune_in_memory_jobs()
 
 
 async def submit_job(topic: str, *, user_id: Optional[str] = None, **kwargs: Any) -> str:
@@ -343,6 +369,11 @@ async def submit_job(topic: str, *, user_id: Optional[str] = None, **kwargs: Any
 
     task = asyncio.create_task(_execute_job(job_id, topic, user_id=user_id))
     _job_tasks[job_id] = task
+    
+    def _task_done_callback(t: asyncio.Task[Any]) -> None:
+        _job_tasks.pop(job_id, None)
+    task.add_done_callback(_task_done_callback)
+
     return job_id
 
 
@@ -470,11 +501,13 @@ async def cancel_job(job_id: str) -> bool:
             await asyncio.to_thread(_persist_job, job_id)
         _job_tasks.pop(job_id, None)
         return True
+        _prune_in_memory_jobs()
     if job_id in _jobs and _jobs[job_id].get("status") in ("pending", "running"):
         _jobs[job_id]["status"] = "failed"
         _jobs[job_id]["error"] = "Cancelled by user"
         _jobs[job_id]["completed_at"] = datetime.now(timezone.utc).isoformat()
         await asyncio.to_thread(_persist_job, job_id)
+        _prune_in_memory_jobs()
         return True
     return False
 
