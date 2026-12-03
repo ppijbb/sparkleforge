@@ -147,10 +147,15 @@ def _is_comment_only_diff(diff_text: str) -> bool:
     """Return True when the diff removes zero non-blank lines and only adds comments."""
     current_path = ""
     saw_added_non_blank = False
+    in_html_block = False
+    in_c_block = False
+
     for raw_line in diff_text.splitlines():
         if raw_line.startswith("+++ "):
             header = raw_line[4:].strip()
             current_path = header[2:] if header.startswith("b/") else header
+            in_html_block = False
+            in_c_block = False
             continue
         if raw_line.startswith("--- ") or raw_line.startswith("diff --git ") or raw_line.startswith("@@"):
             continue
@@ -159,9 +164,31 @@ def _is_comment_only_diff(diff_text: str) -> bool:
                 return False
         elif raw_line.startswith("+"):
             content = raw_line[1:]
-            if not content.strip():
+            stripped = content.strip()
+            if not stripped:
                 continue
             saw_added_non_blank = True
+            lower_path = current_path.lower()
+
+            if lower_path.endswith((".md", ".markdown", ".html", ".htm")):
+                if in_html_block:
+                    if "-->" in stripped:
+                        in_html_block = False
+                    continue
+                if stripped.startswith("<!--"):
+                    if "-->" not in stripped:
+                        in_html_block = True
+                    continue
+            elif lower_path.endswith((".js", ".ts", ".tsx", ".jsx", ".rs", ".go", ".c", ".cpp", ".h")):
+                if in_c_block:
+                    if "*/" in stripped:
+                        in_c_block = False
+                    continue
+                if stripped.startswith("/*"):
+                    if "*/" not in stripped:
+                        in_c_block = True
+                    continue
+
             if not _is_comment_line_for_path(current_path, content):
                 return False
     return saw_added_non_blank
