@@ -10,6 +10,7 @@ import os
 import threading
 from collections import OrderedDict
 from datetime import datetime
+import hashlib
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -516,6 +517,38 @@ class SharedMemory:
 
         except Exception as e:
             logger.warning(f"Failed to persist memory: {e}")
+
+    def store_cow_view(self, payload: Any) -> str:
+        """Store an immutable content-addressed Copy-on-Write reference view (SHA256)."""
+        serialized = json.dumps(payload, default=str, sort_keys=True)
+        sha_hash = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+        self.write(sha_hash, payload, scope=MemoryScope.GLOBAL)
+        return sha_hash
+
+    def page_out_cold_output(self, session_id: str, content: str) -> Dict[str, Any]:
+        """Page out cold tool outputs (>2 KB) into content-addressed storage.
+
+        Leaves a 1-line structured digest + retrieval handle in prompt context.
+        """
+        sha_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        handle = f"sha256://{sha_hash}"
+        
+        # Create a concise 1-line structured digest
+        lines = [line.strip() for line in content.splitlines() if line.strip()]
+        first_line = lines[0] if lines else ""
+        digest_text = f"Size: {len(content)} bytes | First line: {first_line[:100]}"
+
+        paged_entry = {
+            "handle": handle,
+            "digest": digest_text,
+            "full_content": content,
+            "timestamp": datetime.now().isoformat(),
+        }
+        self.write(handle, paged_entry, scope=MemoryScope.SESSION, session_id=session_id)
+        return {
+            "handle": handle,
+            "digest": digest_text,
+        }
 
 
 # Global shared memory instance

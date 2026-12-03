@@ -35,6 +35,8 @@ class WorkflowState(TypedDict):
     completed_task_ids: Set[str]
     failed_task_ids: Set[str]
     final_output: str | None
+    cow_reference_table: Dict[str, str] | None
+    result_digest: Dict[str, Any] | None
 
 
 class ContextState(TypedDict):

@@ -753,6 +753,31 @@ class AgentHarness:
         """[Node] 서브에이전트 군단에 태스크 위임 (Context quarantined)"""
         logger.info("[Harness] SubAgent Delegate Node")
         state["workflow"]["phase"] = "execute_isolated"
+
+        from src.core.shared_memory import get_shared_memory, MemoryScope
+        shared_mem = get_shared_memory()
+        session_id = state["workflow"].get("session_id", "default")
+
+        # 1. Zero-copy CoW Context Slicing: Register reference table handles
+        ref_table = {
+            "workflow_snapshot_sha256": shared_mem.store_cow_view(state.get("workflow", {})),
+            "context_snapshot_sha256": shared_mem.store_cow_view(state.get("context", {})),
+        }
+        state["workflow"]["cow_reference_table"] = ref_table
+
+        # 2. Hierarchical Working-Set Paging for tool outputs / large texts (> 2KB)
+        tasks = state["workflow"].get("tasks", [])
+        for task in tasks:
+            res = task.get("result")
+            if isinstance(res, str) and len(res.encode("utf-8")) > 2048:
+                digest_handle = shared_mem.page_out_cold_output(session_id, res)
+                task["result_digest"] = digest_handle
+                task["result"] = f"[PAGED OUT >2KB] Digest: {digest_handle['digest']} | Handle: {digest_handle['handle']}"
+            elif isinstance(res, dict) and len(str(res).encode("utf-8")) > 2048:
+                digest_handle = shared_mem.page_out_cold_output(session_id, json.dumps(res))
+                task["result_digest"] = digest_handle
+                task["result"] = f"[PAGED OUT >2KB] Digest: {digest_handle['digest']} | Handle: {digest_handle['handle']}"
+
         return state
 
     async def _node_document_processor(self, state: HarnessState) -> Dict[str, Any]:
