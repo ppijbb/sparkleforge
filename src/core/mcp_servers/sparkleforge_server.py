@@ -119,8 +119,8 @@ def _discover_all_skills() -> list[dict[str, Any]]:
                         "preview": getattr(manifest, "code", "")[:2000] if manifest else "",
                     }
                 )
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning("[SparkleForgeMCPServer] Failed to discover skills from marketplace backend: %s", e)
 
     return skills
 
