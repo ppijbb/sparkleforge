@@ -50,8 +50,15 @@ def _resolve_history_db_path() -> Path:
         return Path(_HISTORY_DB_PATH)
     env_override = (os.environ.get("SPARKLEFORGE_HISTORY_DB") or "").strip()
     if env_override:
-        return Path(env_override).expanduser()
-    return Path.home() / ".sparkleforge" / "history.db"
+        p = Path(env_override).expanduser().resolve()
+        base_dir = Path.home().resolve()
+        try:
+            p.relative_to(base_dir)
+        except ValueError:
+            raise ValueError(f"Invalid SPARKLEFORGE_HISTORY_DB path: must be within {base_dir}")
+        return p
+    base_dir = Path.home().resolve()
+    return base_dir / ".sparkleforge" / "history.db"
 
 
 def _utc_now_iso() -> str:

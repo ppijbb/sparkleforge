@@ -56,8 +56,15 @@ _GITHUB_CACHE_TTL_SECONDS = 30.0
 def _ui_state_path() -> Path:
     override = (os.environ.get("SPARKLEFORGE_BOARD_UI_STATE") or "").strip()
     if override:
-        return Path(override).expanduser()
-    return Path.home() / ".sparkleforge" / "board_ui_state.json"
+        p = Path(override).expanduser().resolve()
+        base_dir = Path.home().resolve()
+        try:
+            p.relative_to(base_dir)
+        except ValueError:
+            raise ValueError(f"Invalid SPARKLEFORGE_BOARD_UI_STATE path: must be within {base_dir}")
+        return p
+    base_dir = Path.home().resolve()
+    return base_dir / ".sparkleforge" / "board_ui_state.json"
 
 
 def _load_ui_state() -> dict[str, Any]:
