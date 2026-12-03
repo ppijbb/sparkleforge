@@ -25,7 +25,7 @@ pick_python() {
     "$(command -v python3 2>/dev/null || true)" \
     "$(command -v python 2>/dev/null || true)"; do
     if [ -n "${candidate}" ] && [ -x "${candidate}" ]; then
-      if "${candidate}" -c "import mcp" >/dev/null 2>&1; then
+      if "${candidate}" -c "import fastmcp" >/dev/null 2>&1; then
         printf '%s\n' "${candidate}"
         return 0
       fi
@@ -39,7 +39,7 @@ if PYTHON_BIN="$(pick_python)"; then
 fi
 
 if [ -f "${REPO_ROOT}/pyproject.toml" ] && command -v uv >/dev/null 2>&1; then
-  if uv run --quiet --project "${REPO_ROOT}" python -c "import mcp" >/dev/null 2>&1; then
+  if uv run --quiet --project "${REPO_ROOT}" python -c "import fastmcp" >/dev/null 2>&1; then
     exec uv run --quiet --project "${REPO_ROOT}" python -m src.core.mcp_servers.sparkleforge_server
   fi
 fi

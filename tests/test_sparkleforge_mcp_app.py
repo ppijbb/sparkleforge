@@ -25,11 +25,13 @@ async def test_sparkleforge_mcp_app_components():
 
 
 @pytest.mark.asyncio
-async def test_open_board_and_tools():
+async def test_open_board_and_tools(monkeypatch):
+    monkeypatch.setenv("SPARKLEFORGE_BOARD_SKIP_GH", "1")
     try:
         from src.core.mcp_servers.sparkleforge_server import (
             board_snapshot,
             cancel_task,
+            get_board_resource,
             open_board,
             steer_task,
         )
@@ -37,10 +39,18 @@ async def test_open_board_and_tools():
     except ImportError:
         pytest.skip("MCP App tools not defined")
 
+    html = get_board_resource()
+    assert "ui/initialize" in html
+    assert "ui/notifications/initialized" in html
+    assert "SparkleForge Control Board" in html
+
     res = await open_board({})
     assert isinstance(res, dict)
     assert "content" in res
     assert "structuredContent" in res
+    assert "nightwelding" in res["structuredContent"]
+    assert "skills" in res["structuredContent"]
+    assert "runtime" in res["structuredContent"]
 
     snap = await board_snapshot()
     assert isinstance(snap, dict)
