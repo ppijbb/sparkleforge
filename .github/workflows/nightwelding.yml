@@ -86,6 +86,8 @@ jobs:
           SPARKLE_LLM_PRIMARY: ${{ vars.SPARKLE_LLM_PRIMARY || 'google' }}
           SPARKLE_LLM_MODEL_PATH: ${{ vars.SPARKLE_LLM_MODEL_PATH || 'google/gemini-3.1-flash-lite-preview' }}
           LLM_MAX_TOKENS: ${{ vars.LLM_MAX_TOKENS || '16384' }}
+          SPARKLE_FREE_FALLBACK_ON_ERROR: '1'
+          SPARKLE_ENABLE_FREE_FALLBACK: '1'
         run: |
           echo "Resolved Nightwelding base branch: ${NIGHTWELDING_BASE_BRANCH}"
           ARGS=(nightwelding run --max-iterations "${{ github.event.inputs.max_iterations || '4' }}")
