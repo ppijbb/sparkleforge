@@ -1,79 +1,66 @@
 """Programmatic entrypoint for running SparkleForge research in-process.
 
-Equivalent to headless CLI mode (``sparkleforge --prompt "..."``,
-``main.py:700``/``main.py:1019``), for callers that want to embed SparkleForge
-in their own pipeline instead of spawning a subprocess for every request.
+Equivalent to headless CLI mode (``sparkleforge --prompt "..."``), for callers
+that want to embed SparkleForge in their own pipeline or drive it via MCP
+without spawning a subprocess for every request.
 
-    from src.sdk import run
-    result = await run("Latest AI trends in 2025")
-
-``AutonomousOrchestrator`` (``src/core/autonomous_orchestrator.py``) reads its
-settings from ``src.core.researcher_config``'s module-level ``config``, which
-starts as ``None`` and is only populated by calling ``load_config_from_env()``
--- normally done implicitly by the CLI's bootstrap sequence before any command
-runs. A bare import of ``AutonomousOrchestrator`` skips that, so ``run()``
-loads it first if nothing else already has.
-
-Also provides asynchronous background job submission and status polling:
-
-    from src.sdk import submit_job, get_job_status, get_report
-
-    job_id = await submit_job("Latest AI trends in 2025")
-    status = await get_job_status(job_id)
-    report = await get_report(job_id)
-
-Job records also persist to a local JSON file (#1654) so status/report survive
-a process restart on purely local (no-Supabase) deployments -- e.g. status_api.py
-being restarted. This file-backed store is single-process/single-worker only:
-concurrent writers (multiple uvicorn workers) racing on the same file can lose
-an update, so run status_api.py with a single worker (uvicorn's default) for
-local mode. Hosted/Supabase-backed deployments are unaffected -- Supabase
-remains the source of truth there.
+Unifies:
+- Multi-turn session continuity (``session_id``) across SDK, Orchestrator, and MCP
+- Durable local + Supabase run-history timeline (``sparkleforge_history``)
+- Cross-restart job persistence (``~/.sparkleforge/sdk_jobs.json``) with bounded
+  in-memory eviction (#2099) and cross-loop thread-safe config bootstrap (#2100)
 """
 
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
-import threading
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
 import os
-from typing import Any, Awaitable, Callable, Dict, Optional
+import threading
 import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from src.utils.logger import get_logger
+from src.utils.sparkleforge_history import (
+    delete_history_session,
+    end_history_session,
+    get_history_session,
+    get_session_conversation_turns,
+    log_history_event,
+    start_history_session,
+)
 
 logger = get_logger(__name__)
 
-_config_load_lock = asyncio.Lock()
+# #2100: threading.Lock is safe across both coroutines and multiple event loops
+# running in separate worker threads (load_config_from_env() is synchronous).
+_config_load_lock = threading.Lock()
 
 # Global in-memory registry for jobs submitted in-process.
-# Serves as local fallback when Supabase is not configured or in local mode,
-# and shares state with status_api.
 _jobs: Dict[str, Dict[str, Any]] = {}
 _job_tasks: Dict[str, asyncio.Task[Any]] = {}
 
-# #1654: durable local fallback, one tier below _jobs (this process's memory)
-# and above Supabase -- see the module docstring's single-worker note.
+# #1654: durable local fallback, one tier below _jobs and above Supabase.
 _JOB_STORE_PATH = Path(
     os.getenv("SPARKLEFORGE_SDK_JOB_STORE", str(Path.home() / ".sparkleforge" / "sdk_jobs.json"))
 )
 _job_store_file_lock = threading.Lock()
 
-# #1654 review: the job-store file accumulated every job forever. Mirrors
-# forge_jobs' Supabase-side TTL (#1619) -- terminal jobs older than this are
-# dropped the next time any job is persisted.
 _JOB_STORE_TTL_DAYS = 30
+_MAX_IN_MEMORY_JOBS = 1000
+_TERMINAL_JOB_STATUSES = ("completed", "failed", "cancelled")
 
 
 def _prune_expired_jobs(store: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    cutoff = datetime.now(timezone.utc) - timedelta(days=_JOB_STORE_TTL_DAYS)
+    cutoff = datetime.now(UTC) - timedelta(days=_JOB_STORE_TTL_DAYS)
     pruned: Dict[str, Dict[str, Any]] = {}
     for jid, job in store.items():
         completed_at = job.get("completed_at")
-        if job.get("status") in ("completed", "failed") and completed_at:
+        if job.get("status") in _TERMINAL_JOB_STATUSES and completed_at:
             try:
                 if datetime.fromisoformat(completed_at) < cutoff:
                     continue
@@ -83,12 +70,38 @@ def _prune_expired_jobs(store: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str,
     return pruned
 
 
-def _load_job_store() -> Dict[str, Dict[str, Any]]:
-    """Best-effort read of the durable job-record file.
+def _evict_in_memory_jobs() -> None:
+    """#2099: prune finished tasks from ``_job_tasks`` and cap terminal ``_jobs``."""
+    finished_task_ids = [jid for jid, task in list(_job_tasks.items()) if task.done()]
+    for jid in finished_task_ids:
+        _job_tasks.pop(jid, None)
 
-    Fails open (returns {}) on any error -- a corrupt/missing store must
-    never break in-process job tracking, only lose the cross-restart fallback.
-    """
+    pruned = _prune_expired_jobs(dict(_jobs))
+    for jid in list(_jobs.keys()):
+        if jid not in pruned and _jobs[jid].get("status") in _TERMINAL_JOB_STATUSES:
+            _jobs.pop(jid, None)
+
+    try:
+        max_cap = max(1, int(os.getenv("SPARKLEFORGE_MAX_IN_MEMORY_JOBS", str(_MAX_IN_MEMORY_JOBS))))
+    except (TypeError, ValueError):
+        max_cap = _MAX_IN_MEMORY_JOBS
+
+    terminal_items = [
+        (jid, jdata)
+        for jid, jdata in _jobs.items()
+        if jdata.get("status") in _TERMINAL_JOB_STATUSES and jid not in _job_tasks
+    ]
+    if len(terminal_items) > max_cap:
+        terminal_items.sort(
+            key=lambda pair: str(pair[1].get("completed_at") or pair[1].get("submitted_at") or "")
+        )
+        excess = len(terminal_items) - max_cap
+        for jid, _ in terminal_items[:excess]:
+            _jobs.pop(jid, None)
+
+
+def _load_job_store() -> Dict[str, Dict[str, Any]]:
+    """Best-effort read of the durable job-record file."""
     with _job_store_file_lock:
         try:
             if not _JOB_STORE_PATH.exists():
@@ -100,11 +113,7 @@ def _load_job_store() -> Dict[str, Dict[str, Any]]:
 
 
 def _persist_job(job_id: str) -> None:
-    """Durably record one job's current state, so it survives a restart.
-
-    Best-effort: never raises. Read-modify-write on a single JSON file --
-    safe for one process, not for concurrent writers (see module docstring).
-    """
+    """Durably record one job's current state so it survives a restart."""
     job = _jobs.get(job_id)
     if job is None:
         return
@@ -119,9 +128,108 @@ def _persist_job(job_id: str) -> None:
                     store = {}
             store[job_id] = job
             store = _prune_expired_jobs(store)
-            _JOB_STORE_PATH.write_text(json.dumps(store), encoding="utf-8")
+            _JOB_STORE_PATH.write_text(
+                json.dumps(store, ensure_ascii=False, default=str),
+                encoding="utf-8",
+            )
         except Exception as e:
             logger.debug(f"Failed to persist job {job_id} to {_JOB_STORE_PATH}: {e}")
+
+
+def _extract_assistant_text(result: Any) -> str:
+    """Extract readable assistant report/output text from an orchestrator state dict."""
+    if isinstance(result, str):
+        return result
+    if isinstance(result, dict):
+        for key in (
+            "final_report",
+            "synthesis_report",
+            "report",
+            "content",
+            "answer",
+            "summary",
+            "output",
+        ):
+            val = result.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        try:
+            return json.dumps(result, ensure_ascii=False, default=str)[:8000]
+        except Exception:
+            return str(result)[:8000]
+    return str(result or "")[:8000]
+
+
+def _collect_prior_turns_for_session(session_id: str | None) -> List[Dict[str, str]]:
+    """Load prior conversation turns from history DB, falling back to legacy job records."""
+    sid = (session_id or "").strip()
+    if not sid:
+        return []
+    turns = get_session_conversation_turns(sid)
+    if turns:
+        return turns
+
+    # Fallback: check completed jobs matching sid (either by session_id or legacy job_id)
+    candidates: List[Dict[str, Any]] = []
+    for rec in list_jobs():
+        if rec.get("session_id") == sid or rec.get("job_id") == sid:
+            candidates.append(rec)
+    candidates.sort(key=lambda r: str(r.get("submitted_at") or ""))
+    fallback_turns: List[Dict[str, str]] = []
+    for rec in candidates:
+        prompt_txt = str(rec.get("prompt") or rec.get("topic") or "").strip()
+        if prompt_txt:
+            fallback_turns.append({"role": "user", "content": prompt_txt[:4000]})
+        if rec.get("status") == "completed" and rec.get("result") is not None:
+            ans_txt = _extract_assistant_text(rec.get("result"))
+            if ans_txt:
+                fallback_turns.append({"role": "assistant", "content": ans_txt[:4000]})
+    return fallback_turns[-12:]
+
+
+def sync_jobs_to_history() -> None:
+    """Backfill legacy ``sdk_jobs.json`` entries into ``history.db`` so no run is orphaned."""
+    try:
+        for job in list_jobs():
+            jid = str(job.get("job_id") or "").strip()
+            if not jid:
+                continue
+            sid = str(job.get("session_id") or jid).strip()
+            if get_history_session(sid) is not None:
+                continue
+            topic = str(job.get("topic") or job.get("prompt") or jid)
+            start_history_session(
+                "mcp",
+                session_id=sid,
+                external_ref=jid,
+                title=topic[:120],
+                metadata={"job_id": jid, "backfilled": True},
+            )
+            log_history_event(sid, "message", topic, role="user", metadata={"job_id": jid})
+            jstatus = str(job.get("status") or "pending")
+            if jstatus == "completed":
+                if job.get("result") is not None:
+                    log_history_event(
+                        sid,
+                        "message",
+                        _extract_assistant_text(job.get("result")),
+                        role="assistant",
+                        metadata={"job_id": jid},
+                    )
+                end_history_session(sid, "succeeded", metadata={"last_job_id": jid})
+            elif jstatus in ("failed", "cancelled"):
+                err_txt = str(job.get("error") or "Job failed")
+                log_history_event(
+                    sid,
+                    "error",
+                    err_txt,
+                    role="system",
+                    level="error",
+                    metadata={"job_id": jid},
+                )
+                end_history_session(sid, "failed", metadata={"last_job_id": jid, "error": err_txt})
+    except Exception as exc:
+        logger.debug(f"sync_jobs_to_history skipped: {exc}")
 
 
 @dataclass
@@ -130,13 +238,15 @@ class JobStatus:
 
     job_id: str
     status: str  # "pending", "running", "completed", "failed"
-    topic: Optional[str] = None
-    prompt: Optional[str] = None
-    submitted_at: Optional[str] = None
-    completed_at: Optional[str] = None
-    error: Optional[str] = None
-    result: Optional[Dict[str, Any]] = None
-    user_id: Optional[str] = None
+    topic: str | None = None
+    prompt: str | None = None
+    submitted_at: str | None = None
+    completed_at: str | None = None
+    error: str | None = None
+    result: Dict[str, Any] | None = None
+    user_id: str | None = None
+    session_id: str | None = None
+    current_step: str | None = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert job status to a serializable dictionary."""
@@ -158,6 +268,10 @@ class JobStatus:
             data["result"] = self.result
         if self.user_id is not None:
             data["user_id"] = self.user_id
+        if self.session_id is not None:
+            data["session_id"] = self.session_id
+        if self.current_step is not None:
+            data["current_step"] = self.current_step
         return data
 
     def __getitem__(self, item: str) -> Any:
@@ -172,9 +286,9 @@ class ProgressEvent:
     """One intermediate progress notification from a `run()` call (#1621)."""
 
     phase: str
-    agent_name: Optional[str]
+    agent_name: str | None
     message: str
-    percentage: Optional[float]
+    percentage: float | None
     timestamp: str
 
     def to_dict(self) -> Dict[str, Any]:
@@ -190,84 +304,184 @@ class ProgressEvent:
 async def _ensure_config_loaded() -> None:
     from src.core import researcher_config
 
-    async with _config_load_lock:
+    with _config_load_lock:
         if researcher_config.config is None:
             researcher_config.load_config_from_env()
+
+
+def _supports_kwarg(fn: Any, kwarg_name: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == kwarg_name:
+            return True
+    return False
 
 
 async def run(
     prompt: str,
     *,
-    on_progress: Optional[Callable[[ProgressEvent], Awaitable[None]]] = None,
+    session_id: str | None = None,
+    context: Dict[str, Any] | None = None,
+    on_progress: Callable[[ProgressEvent], Awaitable[None]] | None = None,
+    _record_history: bool = True,
 ) -> Dict[str, Any]:
-    """Run one research request and return its result dict.
-
-    Exceptions from the underlying orchestrator (including provider/config
-    errors) propagate as-is rather than being wrapped -- the same behavior
-    main.py's own `--prompt` headless path already has.
-
-    on_progress: if given, awaited with a ProgressEvent for every event the
-    orchestrator streams via StreamingManager for this specific call (scoped
-    by a fresh objective_id so concurrent run() calls don't cross-talk). Today
-    that's the couple of events analysis.py's node emits (WORKFLOW_START,
-    then AGENT_ACTION on analysis completion) -- most orchestrator nodes don't
-    call stream_event() yet, so callers should expect a sparse stream, not a
-    step-by-step blow-by-blow. A raising on_progress is logged and swallowed;
-    it never fails the underlying research run.
-    """
+    """Run one research request and return its result dict, optionally continuing ``session_id``."""
     await _ensure_config_loaded()
 
-    # Local import: avoids loading AutonomousOrchestrator's (and its
-    # dependencies') full import graph for callers who only need e.g. the
-    # status API. Patch target for tests is src.sdk.AutonomousOrchestrator
-    # only if imported at module level here; as-is, patch
-    # src.core.autonomous_orchestrator.AutonomousOrchestrator instead.
+    prior_turns: List[Dict[str, str]] = []
+    if context and isinstance(context.get("conversation_history"), list):
+        prior_turns = list(context["conversation_history"])
+    elif session_id:
+        prior_turns = _collect_prior_turns_for_session(session_id)
+
+    hist_sid: str | None = session_id
+    if _record_history:
+        hist_sid = start_history_session(
+            "sdk",
+            session_id=session_id,
+            title=prompt[:120],
+        )
+        log_history_event(hist_sid, "message", prompt, role="user")
+
     from src.core.autonomous_orchestrator import AutonomousOrchestrator
 
     orchestrator = AutonomousOrchestrator()
 
-    if on_progress is None:
-        return await orchestrator.run_research(prompt)
-
-    from src.core.streaming_manager import get_streaming_manager
-
-    objective_id = f"sdk_{uuid.uuid4().hex[:12]}"
-    manager = get_streaming_manager()
-
-    async def _relay(event: Any) -> None:
-        if event.workflow_id != objective_id:
-            return
-        try:
-            await on_progress(
-                ProgressEvent(
-                    phase=event.event_type.value,
-                    agent_name=event.agent_id,
-                    message=str(
-                        event.data.get("message") or event.data.get("action") or ""
-                    ),
-                    percentage=event.data.get("progress") or event.data.get("percentage"),
-                    timestamp=event.timestamp.isoformat(),
-                )
-            )
-        except Exception:
-            logger.warning("sdk.run on_progress callback raised; continuing.", exc_info=True)
-
-    manager.add_local_listener(_relay)
     try:
-        return await orchestrator.execute(prompt, objective_id=objective_id)
-    finally:
-        manager.remove_local_listener(_relay)
+        if on_progress is None and session_id is None and context is None:
+            result = await orchestrator.run_research(prompt)
+        elif on_progress is None:
+            merged_ctx = dict(context or {})
+            if hist_sid:
+                merged_ctx["session_id"] = hist_sid
+            if prior_turns:
+                merged_ctx.setdefault("conversation_history", prior_turns)
+            if _supports_kwarg(orchestrator.run_research, "session_id"):
+                result = await orchestrator.run_research(
+                    prompt, merged_ctx, session_id=hist_sid
+                )
+            else:
+                result = await orchestrator.run_research(prompt, merged_ctx)
+        else:
+            from src.core.streaming_manager import get_streaming_manager
+
+            objective_id = f"sdk_{uuid.uuid4().hex[:12]}"
+            manager = get_streaming_manager()
+
+            async def _relay(event: Any) -> None:
+                if event.workflow_id != objective_id:
+                    return
+                try:
+                    await on_progress(
+                        ProgressEvent(
+                            phase=event.event_type.value,
+                            agent_name=event.agent_id,
+                            message=str(
+                                event.data.get("message") or event.data.get("action") or ""
+                            ),
+                            percentage=event.data.get("progress")
+                            or event.data.get("percentage"),
+                            timestamp=event.timestamp.isoformat(),
+                        )
+                    )
+                except Exception:
+                    logger.warning(
+                        "sdk.run on_progress callback raised; continuing.", exc_info=True
+                    )
+
+            async def _on_node_step(node_name: str) -> None:
+                try:
+                    await on_progress(
+                        ProgressEvent(
+                            phase="node_complete",
+                            agent_name=node_name,
+                            message=f"Completed stage: {node_name}",
+                            percentage=None,
+                            timestamp=datetime.now(UTC).isoformat(),
+                        )
+                    )
+                except Exception:
+                    logger.warning(
+                        "sdk.run node progress callback raised; continuing.", exc_info=True
+                    )
+
+            merged_ctx = dict(context or {})
+            if hist_sid:
+                merged_ctx["session_id"] = hist_sid
+            if prior_turns:
+                merged_ctx.setdefault("conversation_history", prior_turns)
+
+            manager.add_local_listener(_relay)
+            try:
+                exec_kwargs: Dict[str, Any] = {"objective_id": objective_id}
+                if (session_id is not None or context is not None) and _supports_kwarg(
+                    orchestrator.execute, "context"
+                ):
+                    exec_kwargs["context"] = merged_ctx
+                if hist_sid and _supports_kwarg(orchestrator.execute, "session_id"):
+                    exec_kwargs["session_id"] = hist_sid
+                if _supports_kwarg(orchestrator.execute, "on_node_complete"):
+                    exec_kwargs["on_node_complete"] = _on_node_step
+                result = await orchestrator.execute(prompt, **exec_kwargs)
+            finally:
+                manager.remove_local_listener(_relay)
+
+        if _record_history and hist_sid:
+            if isinstance(result, dict) and result.get("success") is False and result.get("error"):
+                log_history_event(
+                    hist_sid,
+                    "error",
+                    str(result.get("error")),
+                    role="system",
+                    level="error",
+                )
+                end_history_session(hist_sid, "failed")
+            else:
+                log_history_event(
+                    hist_sid,
+                    "message",
+                    _extract_assistant_text(result),
+                    role="assistant",
+                )
+                end_history_session(hist_sid, "succeeded")
+
+        if session_id is not None and isinstance(result, dict) and hist_sid:
+            result = dict(result)
+            result.setdefault("session_id", hist_sid)
+        return result
+    except Exception as exc:
+        if _record_history and hist_sid:
+            log_history_event(
+                hist_sid,
+                "error",
+                str(exc),
+                role="system",
+                level="error",
+            )
+            end_history_session(hist_sid, "failed")
+        raise
 
 
-async def _execute_job(job_id: str, topic: str, user_id: Optional[str] = None) -> None:
-    """Execute research job asynchronously and update status in local and remote stores."""
+async def _execute_job(
+    job_id: str,
+    topic: str,
+    user_id: str | None = None,
+    session_id: str | None = None,
+    prior_turns: List[Dict[str, str]] | None = None,
+) -> None:
+    """Execute research job asynchronously and update status in local, session, and remote stores."""
     from src.utils.supabase_exporter import (
         SupabaseExporter,
         get_supabase_client,
         update_job_status,
     )
 
-    _jobs[job_id]["status"] = "running"
+    if job_id in _jobs:
+        _jobs[job_id]["status"] = "running"
+        _jobs[job_id]["current_step"] = "initializing"
     await asyncio.to_thread(_persist_job, job_id)
     if get_supabase_client() is not None:
         try:
@@ -275,11 +489,45 @@ async def _execute_job(job_id: str, topic: str, user_id: Optional[str] = None) -
         except Exception as e:
             logger.warning(f"Failed to update running status in Supabase for job {job_id}: {e}")
 
+    async def _job_progress(ev: ProgressEvent) -> None:
+        step_label = ev.agent_name or ev.phase or "working"
+        if job_id in _jobs:
+            _jobs[job_id]["current_step"] = step_label
+            await asyncio.to_thread(_persist_job, job_id)
+
     try:
-        result = await run(topic)
-        _jobs[job_id]["status"] = "completed"
-        _jobs[job_id]["result"] = result
+        if _supports_kwarg(run, "_record_history"):
+            result = await run(
+                topic,
+                session_id=session_id,
+                context={
+                    "session_id": session_id,
+                    "conversation_history": prior_turns or [],
+                },
+                on_progress=_job_progress,
+                _record_history=False,
+            )
+        else:
+            result = await run(topic)
+
+        if isinstance(result, dict) and result.get("success") is False and result.get("error"):
+            raise RuntimeError(str(result.get("error")))
+
+        if job_id in _jobs:
+            _jobs[job_id]["status"] = "completed"
+            _jobs[job_id]["current_step"] = "completed"
+            _jobs[job_id]["result"] = result
         await asyncio.to_thread(_persist_job, job_id)
+
+        if session_id:
+            log_history_event(
+                session_id,
+                "message",
+                _extract_assistant_text(result),
+                role="assistant",
+                metadata={"job_id": job_id},
+            )
+            end_history_session(session_id, "succeeded", metadata={"last_job_id": job_id})
 
         if get_supabase_client() is not None:
             try:
@@ -294,10 +542,44 @@ async def _execute_job(job_id: str, topic: str, user_id: Optional[str] = None) -
                     await exporter.publish_report(report_payload)
             except Exception as e:
                 logger.warning(f"Failed to export completed job {job_id} to Supabase: {e}")
+    except asyncio.CancelledError:
+        if job_id in _jobs:
+            _jobs[job_id]["status"] = "failed"
+            _jobs[job_id]["current_step"] = "cancelled"
+            _jobs[job_id].setdefault("error", "Cancelled by user")
+            await asyncio.to_thread(_persist_job, job_id)
+        if session_id:
+            log_history_event(
+                session_id,
+                "error",
+                "Cancelled by user",
+                role="system",
+                level="warning",
+                metadata={"job_id": job_id},
+            )
+            end_history_session(session_id, "failed", metadata={"last_job_id": job_id})
+        raise
     except Exception as e:
-        _jobs[job_id]["status"] = "failed"
-        _jobs[job_id]["error"] = str(e)
+        if job_id in _jobs:
+            _jobs[job_id]["status"] = "failed"
+            _jobs[job_id]["current_step"] = "failed"
+            _jobs[job_id]["error"] = str(e)
         await asyncio.to_thread(_persist_job, job_id)
+
+        if session_id:
+            log_history_event(
+                session_id,
+                "error",
+                str(e),
+                role="system",
+                level="error",
+                metadata={"job_id": job_id},
+            )
+            end_history_session(
+                session_id,
+                "failed",
+                metadata={"last_job_id": job_id, "error": str(e)},
+            )
 
         if get_supabase_client() is not None:
             try:
@@ -307,15 +589,24 @@ async def _execute_job(job_id: str, topic: str, user_id: Optional[str] = None) -
                     f"Failed to update failed status in Supabase for job {job_id}: {err}"
                 )
     finally:
-        completed_at = datetime.now(timezone.utc).isoformat()
-        _jobs[job_id]["completed_at"] = completed_at
-        await asyncio.to_thread(_persist_job, job_id)
+        completed_at = datetime.now(UTC).isoformat()
+        if job_id in _jobs:
+            _jobs[job_id]["completed_at"] = completed_at
+            await asyncio.to_thread(_persist_job, job_id)
         _job_tasks.pop(job_id, None)
+        _evict_in_memory_jobs()
 
 
-async def submit_job(topic: str, *, user_id: Optional[str] = None, **kwargs: Any) -> str:
+async def submit_job(
+    topic: str,
+    *,
+    user_id: str | None = None,
+    session_id: str | None = None,
+    **kwargs: Any,
+) -> str:
     """Submit a research job asynchronously and return its unique job_id."""
-    job_id: Optional[str] = None
+    _evict_in_memory_jobs()
+    job_id: str | None = None
 
     from src.utils.supabase_exporter import create_job, get_supabase_client
 
@@ -330,20 +621,57 @@ async def submit_job(topic: str, *, user_id: Optional[str] = None, **kwargs: Any
     if not job_id:
         job_id = str(uuid.uuid4())
 
-    now = datetime.now(timezone.utc).isoformat()
+    prior_turns = _collect_prior_turns_for_session(session_id) if session_id else []
+    resolved_session_id = start_history_session(
+        "mcp",
+        session_id=session_id,
+        external_ref=job_id,
+        title=topic[:120],
+        metadata={"job_id": job_id, "user_id": user_id},
+    )
+    log_history_event(
+        resolved_session_id,
+        "message",
+        topic,
+        role="user",
+        metadata={"job_id": job_id},
+    )
+
+    now = datetime.now(UTC).isoformat()
     _jobs[job_id] = {
         "job_id": job_id,
+        "session_id": resolved_session_id,
         "topic": topic,
         "prompt": topic,
         "status": "running",
+        "current_step": "queued",
         "submitted_at": now,
         "user_id": user_id,
     }
     await asyncio.to_thread(_persist_job, job_id)
 
-    task = asyncio.create_task(_execute_job(job_id, topic, user_id=user_id))
+    task = asyncio.create_task(
+        _execute_job(
+            job_id,
+            topic,
+            user_id=user_id,
+            session_id=resolved_session_id,
+            prior_turns=prior_turns,
+        )
+    )
     _job_tasks[job_id] = task
+    task.add_done_callback(lambda _t, jid=job_id: _job_tasks.pop(jid, None))
     return job_id
+
+
+def get_job_session_id(job_id: str) -> str | None:
+    """Return the ``session_id`` bound to ``job_id`` if known."""
+    if job_id in _jobs:
+        return _jobs[job_id].get("session_id")
+    persisted = _load_job_store().get(job_id)
+    if persisted:
+        return persisted.get("session_id")
+    return None
 
 
 async def get_job_status(job_id: str) -> JobStatus:
@@ -352,8 +680,10 @@ async def get_job_status(job_id: str) -> JobStatus:
     if job is None:
         from src.utils.supabase_exporter import (
             SupabaseQueryError,
-            get_job_status as sb_get_job_status,
             get_supabase_client,
+        )
+        from src.utils.supabase_exporter import (
+            get_job_status as sb_get_job_status,
         )
 
         if get_supabase_client() is not None:
@@ -389,6 +719,8 @@ async def get_job_status(job_id: str) -> JobStatus:
             error=job.get("error"),
             result=job.get("result"),
             user_id=job.get("user_id"),
+            session_id=job.get("session_id"),
+            current_step=job.get("current_step"),
         )
 
     job_store = await asyncio.to_thread(_load_job_store)
@@ -396,10 +728,6 @@ async def get_job_status(job_id: str) -> JobStatus:
     if persisted is not None:
         status_val = persisted.get("status", "pending")
         error_val = persisted.get("error")
-        # This process's _job_tasks was rebuilt empty on startup, so a
-        # persisted "pending"/"running" record here means the job was
-        # in-flight when a previous process died -- it will never resume,
-        # so say so rather than reporting a stale "running" forever.
         if status_val in ("pending", "running") and job_id not in _job_tasks:
             status_val = "failed"
             error_val = "Job was in progress when the process restarted and cannot resume."
@@ -413,17 +741,21 @@ async def get_job_status(job_id: str) -> JobStatus:
             error=error_val,
             result=persisted.get("result"),
             user_id=persisted.get("user_id"),
+            session_id=persisted.get("session_id"),
+            current_step=persisted.get("current_step"),
         )
 
     raise ValueError(f"Job not found: {job_id}")
 
 
-async def get_report(job_id: str) -> Optional[Dict[str, Any]]:
+async def get_report(job_id: str) -> Dict[str, Any] | None:
     """Get the finished report result for a completed job, or None if not found/unfinished."""
     from src.utils.supabase_exporter import (
         SupabaseQueryError,
-        get_report as sb_get_report,
         get_supabase_client,
+    )
+    from src.utils.supabase_exporter import (
+        get_report as sb_get_report,
     )
 
     if get_supabase_client() is not None:
@@ -447,12 +779,21 @@ async def get_report(job_id: str) -> Optional[Dict[str, Any]]:
 
     return None
 
+
 def list_jobs() -> list[Dict[str, Any]]:
-    """Return a list of all known in-process and persisted jobs."""
+    """Return a list of all known in-process and persisted jobs, reconciling stale orphans."""
+    _evict_in_memory_jobs()
     all_jobs: Dict[str, Dict[str, Any]] = {}
     job_store = _load_job_store()
     for jid, jdata in job_store.items():
-        all_jobs[jid] = dict(jdata)
+        rec = dict(jdata)
+        if rec.get("status") in ("pending", "running") and jid not in _job_tasks and jid not in _jobs:
+            rec["status"] = "failed"
+            rec.setdefault(
+                "error",
+                "Job was in progress when the process restarted and cannot resume.",
+            )
+        all_jobs[jid] = rec
     for jid, jdata in _jobs.items():
         all_jobs[jid] = dict(jdata)
     return list(all_jobs.values())
@@ -461,29 +802,109 @@ def list_jobs() -> list[Dict[str, Any]]:
 async def cancel_job(job_id: str) -> bool:
     """Cancel an active in-process job/task by job_id."""
     task = _job_tasks.get(job_id)
+    sid = get_job_session_id(job_id)
     if task and not task.done():
         task.cancel()
         if job_id in _jobs:
             _jobs[job_id]["status"] = "failed"
+            _jobs[job_id]["current_step"] = "cancelled"
             _jobs[job_id]["error"] = "Cancelled by user"
-            _jobs[job_id]["completed_at"] = datetime.now(timezone.utc).isoformat()
+            _jobs[job_id]["completed_at"] = datetime.now(UTC).isoformat()
             await asyncio.to_thread(_persist_job, job_id)
+        if sid:
+            end_history_session(sid, "failed", metadata={"cancelled": True})
         _job_tasks.pop(job_id, None)
         return True
     if job_id in _jobs and _jobs[job_id].get("status") in ("pending", "running"):
         _jobs[job_id]["status"] = "failed"
+        _jobs[job_id]["current_step"] = "cancelled"
         _jobs[job_id]["error"] = "Cancelled by user"
-        _jobs[job_id]["completed_at"] = datetime.now(timezone.utc).isoformat()
+        _jobs[job_id]["completed_at"] = datetime.now(UTC).isoformat()
         await asyncio.to_thread(_persist_job, job_id)
+        if sid:
+            end_history_session(sid, "failed", metadata={"cancelled": True})
         return True
     return False
+
+
+async def delete_job(job_id: str, *, delete_session: bool = False) -> bool:
+    """Delete one job record (cancelling if active) from memory and ``sdk_jobs.json``."""
+    jid = (job_id or "").strip()
+    if not jid:
+        return False
+    sid = get_job_session_id(jid)
+    task = _job_tasks.pop(jid, None)
+    if task and not task.done():
+        task.cancel()
+    existed = _jobs.pop(jid, None) is not None
+    with _job_store_file_lock:
+        try:
+            if _JOB_STORE_PATH.exists():
+                store = json.loads(_JOB_STORE_PATH.read_text(encoding="utf-8"))
+                if jid in store:
+                    store.pop(jid, None)
+                    existed = True
+                    _JOB_STORE_PATH.write_text(
+                        json.dumps(store, ensure_ascii=False, default=str),
+                        encoding="utf-8",
+                    )
+        except Exception as exc:
+            logger.debug(f"Failed to delete job {jid} from store: {exc}")
+    if delete_session and sid:
+        delete_history_session(sid)
+    return existed
+
+
+async def clear_jobs(*, keep_active: bool = True) -> int:
+    """Remove terminal (or all) jobs from memory and ``sdk_jobs.json``."""
+    removed = 0
+    if not keep_active:
+        for jid, task in list(_job_tasks.items()):
+            if not task.done():
+                task.cancel()
+            _job_tasks.pop(jid, None)
+    for jid in list(_jobs.keys()):
+        if not keep_active or _jobs[jid].get("status") in _TERMINAL_JOB_STATUSES:
+            _jobs.pop(jid, None)
+            removed += 1
+    with _job_store_file_lock:
+        try:
+            if _JOB_STORE_PATH.exists():
+                store = json.loads(_JOB_STORE_PATH.read_text(encoding="utf-8"))
+                kept: Dict[str, Any] = {}
+                for jid, rec in store.items():
+                    is_active = rec.get("status") in ("pending", "running") and jid in _job_tasks
+                    if keep_active and is_active:
+                        kept[jid] = rec
+                    else:
+                        removed += 1
+                _JOB_STORE_PATH.write_text(
+                    json.dumps(kept, ensure_ascii=False, default=str),
+                    encoding="utf-8",
+                )
+        except Exception as exc:
+            logger.debug(f"Failed to clear jobs in store: {exc}")
+    return removed
 
 
 async def steer_job(job_id: str, action: str, message: str = "") -> bool:
     """Record or forward steering action for a job."""
     job = _jobs.get(job_id)
     if job is not None:
-        job["steering_action"] = {"action": action, "message": message, "at": datetime.now(timezone.utc).isoformat()}
+        job["steering_action"] = {
+            "action": action,
+            "message": message,
+            "at": datetime.now(UTC).isoformat(),
+        }
+        sid = job.get("session_id")
+        if sid:
+            log_history_event(
+                sid,
+                "log",
+                f"Steer ({action}): {message}".strip(),
+                role="user",
+                metadata={"job_id": job_id, "action": action},
+            )
         await asyncio.to_thread(_persist_job, job_id)
         return True
     return True

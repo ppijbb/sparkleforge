@@ -3,6 +3,7 @@
 import asyncio
 import json
 from typing import Any, Dict
+
 import pytest
 
 from src import sdk
@@ -300,3 +301,76 @@ async def test_get_job_status_and_report_fallback_from_supabase(monkeypatch):
     report = await get_report(remote_id)
     assert report is not None
     assert report["summary"] == "remote report content"
+
+
+@pytest.mark.asyncio
+async def test_in_memory_jobs_eviction_ttl_and_max_cap(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.setenv("SPARKLEFORGE_MAX_IN_MEMORY_JOBS", "3")
+    old_ts = (datetime.now(timezone.utc) - timedelta(days=sdk._JOB_STORE_TTL_DAYS + 2)).isoformat()
+    sdk._jobs["expired"] = {"job_id": "expired", "status": "completed", "completed_at": old_ts}
+    for i in range(5):
+        sdk._jobs[f"term-{i}"] = {
+            "job_id": f"term-{i}",
+            "status": "completed",
+            "completed_at": f"2026-12-03T10:00:0{i}+00:00",
+        }
+    sdk._jobs["active-run"] = {"job_id": "active-run", "status": "running"}
+    done_task = asyncio.create_task(asyncio.sleep(0))
+    await done_task
+    sdk._job_tasks["term-0"] = done_task
+
+    sdk._evict_in_memory_jobs()
+
+    assert "term-0" not in sdk._job_tasks
+    assert "expired" not in sdk._jobs
+    assert "active-run" in sdk._jobs
+    remaining_terminal = [k for k in sdk._jobs if k.startswith("term-")]
+    assert remaining_terminal == ["term-2", "term-3", "term-4"]
+
+
+@pytest.mark.asyncio
+async def test_submit_job_session_continuation_and_cleanup(monkeypatch):
+    from src.core import researcher_config
+
+    monkeypatch.setattr(researcher_config, "config", object())
+    seen_histories = []
+
+    from unittest.mock import patch
+
+    with patch("src.core.autonomous_orchestrator.AutonomousOrchestrator") as MockOrch:
+        async def fake_execute(prompt, context=None, objective_id=None, **kwargs):
+            seen_histories.append((prompt, list((context or {}).get("conversation_history") or [])))
+            on_node = kwargs.get("on_node_complete")
+            if on_node:
+                await on_node("analyze_objectives")
+            return {"final_report": f"Completed: {prompt}"}
+
+        MockOrch.return_value.execute = fake_execute
+
+        j1 = await submit_job("First turn topic")
+        for _ in range(50):
+            st1 = await get_job_status(j1)
+            if st1.status == "completed":
+                break
+            await asyncio.sleep(0.01)
+
+        assert st1.session_id is not None
+        sid = st1.session_id
+
+        j2 = await submit_job("Second turn follow-up", session_id=sid)
+        for _ in range(50):
+            st2 = await get_job_status(j2)
+            if st2.status == "completed":
+                break
+            await asyncio.sleep(0.01)
+
+        assert st2.session_id == sid
+        assert len(seen_histories) == 2
+        assert seen_histories[1][1][0]["content"] == "First turn topic"
+        assert "Completed: First turn topic" in seen_histories[1][1][1]["content"]
+
+        assert await sdk.delete_job(j1) is True
+        removed = await sdk.clear_jobs(keep_active=True)
+        assert removed >= 1

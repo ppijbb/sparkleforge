@@ -1,9 +1,10 @@
-"""SparkleForge MCP Server (Anvil Phase B-1, extended #1551, #2122).
+"""SparkleForge MCP Server (Anvil Phase B-1, extended #1551, #2122, #2126).
 
 Exposes SparkleForge as an MCP server and SEP-1865 MCP App Control Board so
 external MCP clients (Antigravity, Claude Code, Codex, Claude Desktop) can
-drive SparkleForge's capabilities as tool calls and render a live interactive
-control pane (`ui://sparkleforge/board.html`).
+drive SparkleForge's capabilities as tool calls, maintain multi-turn session
+continuity across conversation switches, and manage durable local run history
+(`ui://sparkleforge/board.html`).
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import logging
 import os
 import re
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -33,6 +35,7 @@ mcp = FastMCP("sparkleforge") if FASTMCP_AVAILABLE else None
 _DEFAULT_SKILL_SHARE_DIR = os.path.expanduser("~/.sparkleforge/skill_marketplace")
 _BOARD_HTML_PATH = Path(__file__).with_name("board_app.html")
 _REPO_ROOT = Path(__file__).resolve().parents[3]
+_UI_STATE_LOCK = threading.Lock()
 
 _APP_ONLY_META = {"ui": {"visibility": ["app"]}}
 _APP_AND_MODEL_META = {"ui": {"visibility": ["app", "model"]}}
@@ -48,6 +51,55 @@ _BOARD_PANE_META = {
 
 _GITHUB_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
 _GITHUB_CACHE_TTL_SECONDS = 30.0
+
+
+def _ui_state_path() -> Path:
+    override = (os.environ.get("SPARKLEFORGE_BOARD_UI_STATE") or "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".sparkleforge" / "board_ui_state.json"
+
+
+def _load_ui_state() -> dict[str, Any]:
+    default_state: dict[str, Any] = {
+        "active_tab": "overview",
+        "active_session_id": "",
+        "active_session_title": "",
+        "selected_session_id": "",
+        "updated_at": 0.0,
+    }
+    with _UI_STATE_LOCK:
+        try:
+            path = _ui_state_path()
+            if not path.exists():
+                return default_state
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                default_state.update(raw)
+        except Exception:
+            pass
+    return default_state
+
+
+def _save_ui_state(updates: dict[str, Any]) -> dict[str, Any]:
+    current = _load_ui_state()
+    for key in (
+        "active_tab",
+        "active_session_id",
+        "active_session_title",
+        "selected_session_id",
+    ):
+        if key in updates and updates[key] is not None:
+            current[key] = str(updates[key])
+    current["updated_at"] = time.time()
+    with _UI_STATE_LOCK:
+        try:
+            path = _ui_state_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
+        except Exception as exc:
+            logger.debug("Failed to save board UI state: %s", exc)
+    return current
 
 
 def _skill_share_backend():
@@ -120,7 +172,10 @@ def _discover_all_skills() -> list[dict[str, Any]]:
                     }
                 )
     except Exception as e:
-        logger.warning("[SparkleForgeMCPServer] Failed to discover skills from marketplace backend: %s", e)
+        logger.warning(
+            "[SparkleForgeMCPServer] Failed to discover skills from marketplace backend: %s",
+            e,
+        )
 
     return skills
 
@@ -151,7 +206,10 @@ def _fetch_github_summary_sync() -> dict[str, Any]:
         return {"repo": _detect_github_repo(), "counts": {}, "open_prs": [], "recent_runs": []}
 
     now = time.time()
-    if _GITHUB_CACHE["data"] is not None and (now - float(_GITHUB_CACHE["ts"])) < _GITHUB_CACHE_TTL_SECONDS:
+    if (
+        _GITHUB_CACHE["data"] is not None
+        and (now - float(_GITHUB_CACHE["ts"])) < _GITHUB_CACHE_TTL_SECONDS
+    ):
         return _GITHUB_CACHE["data"]
 
     repo = _detect_github_repo()
@@ -259,13 +317,38 @@ def _fetch_github_summary_sync() -> dict[str, Any]:
 async def _collect_board_snapshot() -> dict[str, Any]:
     from src.core.cli_agents.sparkle_llm_agent import DEFAULT_MODEL, _primary_provider
     from src.core.nightwelding.models import NightweldingQueue
-    from src.sdk import list_jobs
+    from src.sdk import list_jobs, sync_jobs_to_history
+    from src.utils.sparkleforge_history import (
+        get_history_session,
+        list_history_sessions,
+    )
+
+    try:
+        sync_jobs_to_history()
+    except Exception:
+        pass
 
     try:
         jobs = list_jobs()
-        jobs = sorted(jobs, key=lambda j: str(j.get("submitted_at") or ""), reverse=True)[:30]
+        jobs = sorted(jobs, key=lambda j: str(j.get("submitted_at") or ""), reverse=True)[:40]
     except Exception:
         jobs = []
+
+    try:
+        sessions = list_history_sessions(limit=40)
+    except Exception:
+        sessions = []
+
+    # Reconcile any stale 'running' session that has no active job running for it
+    active_session_ids = {
+        str(j.get("session_id") or j.get("job_id") or "")
+        for j in jobs
+        if j.get("status") in ("running", "pending")
+    }
+    for sess in sessions:
+        if sess.get("status") == "running" and sess.get("source") == "mcp":
+            if sess.get("session_id") not in active_session_ids:
+                sess["status"] = "failed"
 
     try:
         nw_items = [item.to_dict() for item in NightweldingQueue().list()][:25]
@@ -280,6 +363,14 @@ async def _collect_board_snapshot() -> dict[str, Any]:
     active_jobs = sum(1 for j in jobs if j.get("status") in ("running", "pending"))
 
     gh_summary = await asyncio.to_thread(_fetch_github_summary_sync)
+    ui_state = _load_ui_state()
+    selected_detail = None
+    sel_sid = (ui_state.get("selected_session_id") or "").strip()
+    if sel_sid:
+        try:
+            selected_detail = get_history_session(sel_sid, event_limit=150)
+        except Exception:
+            selected_detail = None
 
     workers = [
         {
@@ -293,6 +384,11 @@ async def _collect_board_snapshot() -> dict[str, Any]:
             "detail": f"{active_jobs} active / {len(jobs)} tracked",
         },
         {
+            "name": "session_history_store",
+            "status": "ready",
+            "detail": f"{len(sessions)} durable session(s) in ~/.sparkleforge/history.db",
+        },
+        {
             "name": "nightwelding_queue",
             "status": "ready",
             "detail": f"{len(nw_items)} local record(s)",
@@ -301,12 +397,17 @@ async def _collect_board_snapshot() -> dict[str, Any]:
 
     return {
         "status": "ok",
+        "generated_at": time.time(),
+        "ui_state": ui_state,
+        "selected_session_detail": selected_detail,
         "runtime": {
             "primary_provider": primary,
             "model": active_model,
             "active_jobs": active_jobs,
+            "session_count": len(sessions),
         },
         "workers": workers,
+        "sessions": sessions,
         "jobs": jobs,
         "nightwelding": nw_items,
         "skills": skills,
@@ -336,18 +437,40 @@ if mcp is not None:
         """Open the interactive board UI and return live board snapshot."""
         snapshot = await _collect_board_snapshot()
         return {
-            "content": [{"type": "text", "text": json.dumps(snapshot, ensure_ascii=False, default=str)}],
+            "content": [
+                {"type": "text", "text": json.dumps(snapshot, ensure_ascii=False, default=str)}
+            ],
             "structuredContent": snapshot,
         }
 
     @mcp.tool(meta=_APP_ONLY_META)
     async def board_snapshot() -> dict:
-        """Get live swarm roster, jobs, Nightwelding, skills, and GitHub snapshot for the board UI."""
+        """Get live swarm roster, sessions, jobs, Nightwelding, skills, and GitHub snapshot."""
         payload = await _collect_board_snapshot()
         return {
-            "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False, default=str)}],
+            "content": [
+                {"type": "text", "text": json.dumps(payload, ensure_ascii=False, default=str)}
+            ],
             "structuredContent": payload,
         }
+
+    @mcp.tool(meta=_APP_ONLY_META)
+    async def save_board_ui_state(
+        active_tab: str | None = None,
+        active_session_id: str | None = None,
+        active_session_title: str | None = None,
+        selected_session_id: str | None = None,
+    ) -> str:
+        """Persist board UI tab and session selection across Antigravity conversation switches."""
+        updated = _save_ui_state(
+            {
+                "active_tab": active_tab,
+                "active_session_id": active_session_id,
+                "active_session_title": active_session_title,
+                "selected_session_id": selected_session_id,
+            }
+        )
+        return json.dumps({"success": True, "ui_state": updated}, ensure_ascii=False)
 
     @mcp.tool(meta=_APP_ONLY_META)
     async def steer_task(job_id: str, action: str, message: str = "") -> str:
@@ -356,7 +479,9 @@ if mcp is not None:
             from src.sdk import steer_job
 
             success = await steer_job(job_id, action, message)
-            return json.dumps({"success": success, "job_id": job_id, "action": action}, ensure_ascii=False)
+            return json.dumps(
+                {"success": success, "job_id": job_id, "action": action}, ensure_ascii=False
+            )
         except Exception as e:
             return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
 
@@ -377,25 +502,53 @@ if mcp is not None:
             return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
 
     @mcp.tool()
-    async def run_task(prompt: str) -> str:
-        """Run a SparkleForge research/coworker request and return its result."""
+    async def run_task(prompt: str, session_id: str | None = None) -> str:
+        """Run a SparkleForge research/coworker request (optionally continuing ``session_id``)."""
         from src.sdk import run
 
         try:
-            result = await run(prompt)
+            clean_sid = (session_id or "").strip() or None
+            if clean_sid is None:
+                result = await run(prompt)
+            else:
+                result = await run(prompt, session_id=clean_sid)
             return json.dumps(result, ensure_ascii=False, default=str)
         except Exception as e:
             logger.error("[SparkleForgeMCPServer] run_task failed: %s", e, exc_info=True)
             return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
 
     @mcp.tool(meta=_APP_AND_MODEL_META)
-    async def start_research(query: str) -> str:
+    async def start_research(query: str, session_id: str | None = None) -> str:
         """Submit a SparkleForge research/coworker request and return immediately."""
-        from src.sdk import submit_job
+        from src.sdk import get_job_session_id, submit_job
 
         try:
-            job_id = await submit_job(query)
-            return json.dumps({"job_id": job_id}, ensure_ascii=False)
+            clean_sid = (session_id or "").strip() or None
+            if clean_sid is None:
+                job_id = await submit_job(query)
+                resolved_sid = get_job_session_id(job_id)
+                if resolved_sid:
+                    _save_ui_state(
+                        {
+                            "active_session_id": resolved_sid,
+                            "active_session_title": query[:80],
+                            "selected_session_id": resolved_sid,
+                        }
+                    )
+                return json.dumps({"job_id": job_id}, ensure_ascii=False)
+
+            job_id = await submit_job(query, session_id=clean_sid)
+            resolved_sid = get_job_session_id(job_id) or clean_sid
+            _save_ui_state(
+                {
+                    "active_session_id": resolved_sid,
+                    "selected_session_id": resolved_sid,
+                }
+            )
+            return json.dumps(
+                {"job_id": job_id, "session_id": resolved_sid},
+                ensure_ascii=False,
+            )
         except Exception as e:
             logger.error("[SparkleForgeMCPServer] start_research failed: %s", e, exc_info=True)
             return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
@@ -415,11 +568,161 @@ if mcp is not None:
             return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
 
         payload: dict[str, Any] = {"job_id": job_id, "status": status.status}
+        sid = getattr(status, "session_id", None)
+        if sid:
+            payload["session_id"] = sid
+        step = getattr(status, "current_step", None)
+        if step:
+            payload["current_step"] = step
         if status.status == "completed":
             payload["result"] = await sdk_get_report(job_id)
         elif status.status == "failed":
             payload["error"] = status.error
         return json.dumps(payload, ensure_ascii=False, default=str)
+
+    @mcp.tool(meta=_APP_AND_MODEL_META)
+    async def list_sessions(limit: int = 30, source: str = "") -> str:
+        """List durable SparkleForge run-history sessions across MCP, SDK, REPL, and AutoFix."""
+        try:
+            from src.sdk import sync_jobs_to_history
+            from src.utils.sparkleforge_history import list_history_sessions
+
+            sync_jobs_to_history()
+            sessions = list_history_sessions(
+                limit=max(1, min(int(limit), 200)),
+                source=source.strip() or None,
+            )
+            return json.dumps(sessions, ensure_ascii=False, default=str)
+        except Exception as e:
+            logger.error("[SparkleForgeMCPServer] list_sessions failed: %s", e, exc_info=True)
+            return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
+
+    @mcp.tool(meta=_APP_AND_MODEL_META)
+    async def get_session_detail(session_id: str) -> str:
+        """Return full event timeline and linked jobs for a SparkleForge session."""
+        try:
+            from src.sdk import list_jobs, sync_jobs_to_history
+            from src.utils.sparkleforge_history import get_history_session
+
+            sync_jobs_to_history()
+            sid = (session_id or "").strip()
+            detail = get_history_session(sid, event_limit=250)
+            if detail is None:
+                return json.dumps(
+                    {"success": False, "error": f"Session '{sid}' not found."},
+                    ensure_ascii=False,
+                )
+            linked_jobs = [
+                j
+                for j in list_jobs()
+                if j.get("session_id") == sid or j.get("job_id") == sid
+            ]
+            detail["jobs"] = linked_jobs
+            _save_ui_state({"selected_session_id": sid})
+            return json.dumps(detail, ensure_ascii=False, default=str)
+        except Exception as e:
+            logger.error("[SparkleForgeMCPServer] get_session_detail failed: %s", e, exc_info=True)
+            return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
+
+    @mcp.tool(meta=_APP_AND_MODEL_META)
+    async def continue_session(session_id: str, prompt: str) -> str:
+        """Continue an existing SparkleForge session with a multi-turn follow-up prompt."""
+        try:
+            from src.sdk import get_job_session_id, submit_job
+
+            sid = (session_id or "").strip()
+            if not sid:
+                return json.dumps(
+                    {"success": False, "error": "session_id is required"}, ensure_ascii=False
+                )
+            job_id = await submit_job(prompt, session_id=sid)
+            resolved_sid = get_job_session_id(job_id) or sid
+            _save_ui_state(
+                {
+                    "active_tab": "sessions",
+                    "active_session_id": resolved_sid,
+                    "selected_session_id": resolved_sid,
+                }
+            )
+            return json.dumps(
+                {"success": True, "job_id": job_id, "session_id": resolved_sid},
+                ensure_ascii=False,
+            )
+        except Exception as e:
+            logger.error("[SparkleForgeMCPServer] continue_session failed: %s", e, exc_info=True)
+            return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
+
+    @mcp.tool(meta=_APP_AND_MODEL_META)
+    async def delete_session(session_id: str = "", job_id: str = "") -> str:
+        """Delete a SparkleForge session and/or job from local history."""
+        try:
+            from src.sdk import delete_job, list_jobs
+            from src.utils.sparkleforge_history import delete_history_session
+
+            sid = (session_id or "").strip()
+            jid = (job_id or "").strip()
+            deleted_jobs = 0
+            deleted_session = False
+
+            if jid:
+                if await delete_job(jid, delete_session=bool(sid)):
+                    deleted_jobs += 1
+            if sid:
+                for rec in list_jobs():
+                    r_jid = str(rec.get("job_id") or "")
+                    if r_jid and (rec.get("session_id") == sid or r_jid == sid):
+                        if await delete_job(r_jid, delete_session=False):
+                            deleted_jobs += 1
+                deleted_session = delete_history_session(sid)
+                ui_state = _load_ui_state()
+                state_patch: dict[str, str] = {}
+                if ui_state.get("active_session_id") == sid:
+                    state_patch["active_session_id"] = ""
+                    state_patch["active_session_title"] = ""
+                if ui_state.get("selected_session_id") == sid:
+                    state_patch["selected_session_id"] = ""
+                if state_patch:
+                    _save_ui_state(state_patch)
+
+            return json.dumps(
+                {
+                    "success": deleted_session or deleted_jobs > 0,
+                    "deleted_session": deleted_session,
+                    "deleted_jobs": deleted_jobs,
+                },
+                ensure_ascii=False,
+            )
+        except Exception as e:
+            logger.error("[SparkleForgeMCPServer] delete_session failed: %s", e, exc_info=True)
+            return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
+
+    @mcp.tool(meta=_APP_AND_MODEL_META)
+    async def clear_run_history(keep_active: bool = True) -> str:
+        """Clear finished SparkleForge jobs and history sessions."""
+        try:
+            from src.sdk import clear_jobs
+            from src.utils.sparkleforge_history import clear_history_sessions
+
+            removed_jobs = await clear_jobs(keep_active=keep_active)
+            removed_sessions = clear_history_sessions(keep_running=keep_active)
+            _save_ui_state(
+                {
+                    "active_session_id": "",
+                    "active_session_title": "",
+                    "selected_session_id": "",
+                }
+            )
+            return json.dumps(
+                {
+                    "success": True,
+                    "removed_jobs": removed_jobs,
+                    "removed_sessions": removed_sessions,
+                },
+                ensure_ascii=False,
+            )
+        except Exception as e:
+            logger.error("[SparkleForgeMCPServer] clear_run_history failed: %s", e, exc_info=True)
+            return json.dumps({"success": False, "error": str(e)}, ensure_ascii=False)
 
     @mcp.tool()
     async def nightwelding_status() -> str:
