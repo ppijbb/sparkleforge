@@ -86,6 +86,7 @@ jobs:
   code-review:
     if: >-
       (github.event_name == 'pull_request' &&
+       github.event.action != 'closed' &&
        !contains(github.event.pull_request.body, 'SparkleForge-generated') &&
        !startsWith(github.event.pull_request.head.ref, 'fix/triage') &&
        !contains(github.event.pull_request.title, 'fix: triage')) ||
@@ -146,13 +147,14 @@ jobs:
           name: review-results
           path: review_result.txt
 
-  # 2단계: 리뷰 분석 및 작업 분할/이슈 생성 (SparkleForge 오케스트레이터 호출)
+  # 2단계: 리뷰 분석 및 작업 분할/이슈 생성 (main 병합 후에만 후속 이슈 생성)
   issue-triage:
     needs: code-review
     if: >-
       always() &&
       needs.code-review.result == 'success' &&
-      github.event_name == 'pull_request'
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
@@ -370,7 +372,7 @@ jobs:
             --state open \
             --limit 100 \
             --json number,title,headRefName,baseRefName,isDraft,mergeable,mergeStateStatus,statusCheckRollup,body \
-            --jq '.[] | select((.headRefName | startswith("fix/")) or (.headRefName | startswith("chore/"))) | @base64' |
+            --jq '.[] | select((.headRefName | startswith("fix/")) or (.headRefName | startswith("chore/")) or (.headRefName | startswith("docs/")) or (.headRefName | startswith("refactor/"))) | @base64' |
           while read -r encoded; do
             [ -n "$encoded" ] || continue
             PR=$(echo "$encoded" | base64 -d)

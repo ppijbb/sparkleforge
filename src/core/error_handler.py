@@ -360,7 +360,10 @@ class ErrorHandler:
         """Supabase agent_error_contexts 테이블에 에러 기록."""
         try:
             from src.core.db.database_driver import get_db_driver
+
             db = get_db_driver()
+            if db is None:
+                return
             await db.execute(
                 """
                 INSERT INTO agent_error_contexts 
@@ -375,7 +378,7 @@ class ErrorHandler:
                 error_info.stack_trace,
                 error_info.context.component if error_info.context else None,
                 error_info.context.operation if error_info.context else None,
-                error_info.context.agent_id if error_info.context else None
+                error_info.context.agent_id if error_info.context else None,
             )
         except Exception as e:
             self.logger.error(f"Failed to log error to Supabase: {e}")

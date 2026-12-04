@@ -58,55 +58,131 @@ async def _execute_file_tool(tool_name: str, parameters: Dict[str, Any]) -> Tool
     start_time = time.time()
 
     try:
+        import os
+        import tempfile
         from pathlib import Path
 
-        # 안전성 검증: 작업 디렉토리 제한
+        # 안전성 검증: 작업 디렉토리 및 임시/명시 워크스페이스 허용 (민감 시스템 경로 차단)
         allowed_dirs = [
-            Path.cwd(),  # 현재 작업 디렉토리
-            Path("./outputs"),  # 출력 디렉토리
-            Path("./workspace"),  # 워크스페이스
-            Path("./temp"),  # 임시 디렉토리
+            Path.cwd(),
+            Path("./outputs"),
+            Path("./workspace"),
+            Path("./temp"),
+            Path(tempfile.gettempdir()),
+            Path("/tmp"),
         ]
+        extra_ws = (os.getenv("SPARKLEFORGE_WORKSPACE_DIR") or "").strip()
+        if extra_ws:
+            allowed_dirs.append(Path(extra_ws))
+
+        blocked_roots = (
+            Path("/etc"),
+            Path("/root"),
+            Path("/proc"),
+            Path("/sys"),
+            Path.home() / ".ssh",
+            Path.home() / ".gnupg",
+            Path.home() / ".aws",
+        )
 
         def _is_safe_path(file_path: str) -> bool:
             """경로 안전성 검증."""
             try:
-                path = Path(file_path).resolve()
-                # 상대 경로만 허용
-                if path.is_absolute() and not any(
-                    path.is_relative_to(allowed) for allowed in allowed_dirs
-                ):
-                    # 절대 경로인 경우 허용된 디렉토리 내에 있는지 확인
-                    for allowed in allowed_dirs:
-                        try:
-                            path.relative_to(allowed.resolve())
+                path = Path(file_path).expanduser().resolve()
+                for blocked in blocked_roots:
+                    try:
+                        if path.is_relative_to(blocked.resolve()):
+                            return False
+                    except OSError:
+                        continue
+                for allowed in allowed_dirs:
+                    try:
+                        if path.is_relative_to(allowed.resolve()):
                             return True
-                        except ValueError:
-                            continue
-                    return False
-                # 상대 경로는 허용
-                return True
+                    except OSError:
+                        continue
+                return False
             except Exception:
                 return False
 
         if tool_name == "filesystem":
-            # 범용 filesystem 도구: operation/action 파라미터를 구체 도구로 매핑
-            operation = str(parameters.get("operation") or parameters.get("action") or "").lower()
+            # 범용 filesystem 도구: 다양한 경로·작업 별칭 정규화
+            target = (
+                parameters.get("path")
+                or parameters.get("file_path")
+                or parameters.get("filepath")
+                or parameters.get("directory_path")
+                or parameters.get("directory")
+                or parameters.get("dir")
+                or parameters.get("target")
+                or ""
+            )
+            raw_op = str(
+                parameters.get("operation")
+                or parameters.get("action")
+                or parameters.get("mode")
+                or ""
+            ).strip().lower()
+            if not raw_op:
+                if "old_string" in parameters and "new_string" in parameters:
+                    raw_op = "edit"
+                elif "content" in parameters:
+                    raw_op = "write"
+                elif target and Path(target).expanduser().is_dir():
+                    raw_op = "list"
+                else:
+                    raw_op = "read"
+
+            if raw_op in ("mkdir", "makedirs", "create_dir", "create_directory"):
+                if not target:
+                    raise ValueError("path parameter is required for mkdir")
+                if not _is_safe_path(target):
+                    raise ValueError(f"Unsafe directory path: {target}")
+                dir_path = Path(target).expanduser()
+                dir_path.mkdir(parents=True, exist_ok=True)
+                return ToolResult(
+                    success=True,
+                    data={"directory": str(dir_path), "created": True},
+                    execution_time=time.time() - start_time,
+                    confidence=0.9,
+                )
+
             op_map = {
                 "create": "create_file",
+                "touch": "create_file",
+                "create_file": "create_file",
                 "read": "read_file",
+                "cat": "read_file",
+                "view": "read_file",
+                "get": "read_file",
+                "read_file": "read_file",
                 "write": "write_file",
+                "save": "write_file",
+                "overwrite": "write_file",
+                "write_file": "write_file",
                 "edit": "edit_file",
+                "replace": "edit_file",
+                "patch": "edit_file",
+                "update": "edit_file",
+                "edit_file": "edit_file",
                 "list": "list_files",
+                "ls": "list_files",
+                "dir": "list_files",
+                "list_files": "list_files",
+                "list_directory": "list_files",
                 "delete": "delete_file",
+                "remove": "delete_file",
+                "rm": "delete_file",
+                "unlink": "delete_file",
+                "rmdir": "delete_file",
+                "delete_file": "delete_file",
             }
-            mapped = op_map.get(operation)
+            mapped = op_map.get(raw_op)
             if not mapped:
-                raise ValueError(f"Unknown filesystem operation: {operation or '(missing)'}")
+                raise ValueError(f"Unknown filesystem operation: {raw_op or '(missing)'}")
             # read 대상이 디렉토리면 목록 조회로 처리
-            target = parameters.get("path") or parameters.get("file_path") or ""
             if mapped == "read_file" and target:
-                target_path = Path(target)
+                target_path = Path(target).expanduser()
                 if target_path.is_dir():
                     mapped = "list_files"
                 elif (
@@ -114,18 +190,15 @@ async def _execute_file_tool(tool_name: str, parameters: Dict[str, Any]) -> Tool
                     and target_path.suffix
                     and target_path.with_suffix("").is_dir()
                 ):
-                    # 모델이 디렉토리 이름에 확장자를 잘못 붙여 추측한 경우
-                    # (예: 실제로는 디렉토리인 "wal/"을 "wal.rs" 파일로 착각) --
-                    # 존재하지 않는 파일 에러 대신 실제 디렉토리 목록을 돌려준다.
                     target = str(target_path.with_suffix(""))
                     parameters = {**parameters, "path": target}
                     mapped = "list_files"
-            if "file_path" not in parameters and "path" in parameters:
-                parameters = {**parameters, "file_path": parameters["path"]}
+            if target and "file_path" not in parameters:
+                parameters = {**parameters, "file_path": target}
             if mapped == "list_files" and "directory_path" not in parameters:
                 parameters = {
                     **parameters,
-                    "directory_path": parameters.get("path", parameters.get("file_path", ".")),
+                    "directory_path": target or ".",
                 }
             return await _execute_file_tool(mapped, parameters)
 

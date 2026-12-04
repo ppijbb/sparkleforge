@@ -237,6 +237,11 @@ def get_database_driver() -> DatabaseDriver | None:
     return _database_driver
 
 
+def get_db_driver() -> DatabaseDriver | None:
+    """전역 데이터베이스 드라이버 인스턴스 반환 (별칭)."""
+    return get_database_driver()
+
+
 def set_database_driver(driver: DatabaseDriver) -> None:
     """전역 데이터베이스 드라이버 설정."""
     global _database_driver
