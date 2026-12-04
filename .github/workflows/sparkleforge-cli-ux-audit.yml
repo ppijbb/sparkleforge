@@ -58,6 +58,9 @@ jobs:
         id: audit
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY || secrets.GEMINI_API_KEY }}
+          SPARKLE_FREE_FALLBACK_ON_ERROR: '1'
+          SPARKLE_ENABLE_FREE_FALLBACK: '1'
         run: |
           TODAY="$(TZ=Asia/Seoul date +%Y-%m-%d)"
           echo "today=$TODAY" >> "$GITHUB_OUTPUT"

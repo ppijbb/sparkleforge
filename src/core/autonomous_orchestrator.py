@@ -8,9 +8,8 @@ import logging
 import os
 import sys
 from datetime import datetime
-from typing import Any, Dict
-import sys
 from pathlib import Path
+from typing import Any, Dict
 
 from src.core.orchestrator import create_orchestrator_graph
 from src.core.researcher_config import (
@@ -242,8 +241,15 @@ class AutonomousOrchestrator:
         except Exception:
             return False
 
-    async def _stream_graph(self, initial_state, config):
-        """Stream the LangGraph run, printing each node name as it completes.
+    async def _stream_graph(
+        self,
+        initial_state,
+        config,
+        *,
+        session_id: str | None = None,
+        on_node_complete=None,
+    ):
+        """Stream the LangGraph run, recording each completed node stage.
 
         Uses ``stream_mode="updates"`` to yield ``{node_name: delta}`` per
         completed node, then ``stream_mode="values"`` to collect the final
@@ -252,28 +258,85 @@ class AutonomousOrchestrator:
         final_state: Dict[str, Any] = {}
         show_progress = self._is_interactive_tty()
         async for chunk in self.graph.astream(initial_state, config, stream_mode="updates"):
-            if show_progress and isinstance(chunk, dict):
-                from rich import get_console
-
-                console = get_console()
+            if isinstance(chunk, dict):
                 for node_name in chunk:
-                    console.print(f"[dim]▶ {node_name}[/dim]")
+                    if show_progress:
+                        from rich import get_console
+
+                        console = get_console()
+                        console.print(f"[dim]▶ {node_name}[/dim]")
+                    if session_id:
+                        try:
+                            from src.utils.sparkleforge_history import log_history_event
+
+                            log_history_event(
+                                session_id,
+                                "step",
+                                f"Completed stage: {node_name}",
+                                role="system",
+                                metadata={"node": node_name},
+                            )
+                        except Exception:
+                            pass
+                    if on_node_complete is not None:
+                        try:
+                            res = on_node_complete(node_name)
+                            if hasattr(res, "__await__"):
+                                await res
+                        except Exception:
+                            pass
         async for chunk in self.graph.astream(initial_state, config, stream_mode="values"):
             if isinstance(chunk, dict):
                 final_state = chunk
         return final_state
 
+    @staticmethod
+    def _compose_session_request(request: str, context: Dict[str, Any] | None) -> str:
+        """Enrich follow-up prompts with prior session conversation turns when present."""
+        if not context:
+            return request
+        prior_turns = context.get("conversation_history")
+        if not isinstance(prior_turns, list) or not prior_turns:
+            return request
+        formatted_lines: list[str] = []
+        for idx, turn in enumerate(prior_turns[-8:], start=1):
+            if not isinstance(turn, dict):
+                continue
+            role = str(turn.get("role") or "user").upper()
+            content = str(turn.get("content") or "").strip()
+            if not content:
+                continue
+            clipped = content[:1500] + ("..." if len(content) > 1500 else "")
+            formatted_lines.append(f"[{idx}] {role}: {clipped}")
+        if not formatted_lines:
+            return request
+        joined_history = "\n".join(formatted_lines)
+        return (
+            "Previous conversation turns in this session:\n"
+            f"{joined_history}\n\n"
+            "Current follow-up request (continue directly from the session context above):\n"
+            f"{request}"
+        )
+
     async def execute(
-        self, request: str, context: Dict[str, Any] = None, objective_id: str = None
+        self,
+        request: str,
+        context: Dict[str, Any] = None,
+        objective_id: str = None,
+        *,
+        session_id: str | None = None,
+        on_node_complete=None,
     ) -> Dict[str, Any]:
         """연구 실행 워크플로우 기동.
 
         Args:
             objective_id: 기존 실행을 재개하려면 이전에 사용된 objective_id를 전달.
                 생략하면 새 objective_id를 생성해 새 실행을 시작.
+            session_id: 멀티턴 대화/작업 연속성을 위한 영구 세션 식별자.
         """
         resuming = objective_id is not None
         objective_id = objective_id or f"research_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        resolved_session_id = session_id or (context or {}).get("session_id")
         config = {"configurable": {"thread_id": objective_id}}
 
         # Setup Supabase Real-time Logging Handler for isolated session logging per objective_id.
@@ -290,22 +353,33 @@ class AutonomousOrchestrator:
 
         try:
             from src.utils.supabase_realtime_logger import redirect_stdout_to_supabase
-            if resuming:
+            if resuming and not (context and context.get("conversation_history")):
                 checkpoint = await self.graph.aget_state(config)
                 if checkpoint and checkpoint.values:
                     logger.info(f"↩️  Resuming orchestrator run '{objective_id}' from checkpoint")
                     with redirect_stdout_to_supabase(objective_id):
-                        final_state = await self._stream_graph(None, config)
+                        final_state = await self._stream_graph(
+                            None,
+                            config,
+                            session_id=resolved_session_id,
+                            on_node_complete=on_node_complete,
+                        )
                     return final_state
                 logger.warning(
                     f"No checkpoint found for objective_id='{objective_id}', starting fresh"
                 )
 
             logger.info(f"🚀 Starting modularized autonomous research: {request[:50]}...")
+            merged_ctx = dict(context or {})
+            if resolved_session_id:
+                merged_ctx["session_id"] = resolved_session_id
+                merged_ctx.setdefault("raw_user_request", request)
+            effective_request = self._compose_session_request(request, merged_ctx)
+
             initial_state = {
-                "user_request": request,
-                "context": context or {},
-                "autopilot_mode": _autopilot_mode_enabled(context),
+                "user_request": effective_request,
+                "context": merged_ctx,
+                "autopilot_mode": _autopilot_mode_enabled(merged_ctx),
                 "objective_id": objective_id,
                 "iteration": 0,
                 "max_iterations": 10,
@@ -316,8 +390,27 @@ class AutonomousOrchestrator:
             }
             self.liveness_watchdog.record_heartbeat()
             with redirect_stdout_to_supabase(objective_id):
-                final_state = await self._stream_graph(initial_state, config)
+                final_state = await self._stream_graph(
+                    initial_state,
+                    config,
+                    session_id=resolved_session_id,
+                    on_node_complete=on_node_complete,
+                )
             self.liveness_watchdog.record_commit()
+            if resolved_session_id and isinstance(final_state, dict):
+                try:
+                    from src.core.session_manager import get_session_manager
+
+                    get_session_manager().save_session(
+                        resolved_session_id,
+                        final_state,
+                        metadata={
+                            "description": request[:200],
+                            "objective_id": objective_id,
+                        },
+                    )
+                except Exception as save_err:
+                    logger.debug(f"SessionManager save skipped for {resolved_session_id}: {save_err}")
             return final_state
         except Exception as e:
             logger.error(f"❌ Orchestrator execution failed: {e}")
@@ -332,7 +425,9 @@ class AutonomousOrchestrator:
             if supabase_handler:
                 try:
                     root_logger.removeHandler(supabase_handler)
-                    from src.utils.supabase_realtime_logger import stop_supabase_logger_worker
+                    from src.utils.supabase_realtime_logger import (
+                        stop_supabase_logger_worker,
+                    )
                     stop_supabase_logger_worker()
                     logger.debug(f"Unregistered SupabaseRealtimeHandler for session '{objective_id}'")
                 except Exception as cleanup_err:
@@ -342,11 +437,17 @@ class AutonomousOrchestrator:
         self,
         user_request: str,
         context: Dict[str, Any] = None,
+        *,
+        session_id: str | None = None,
     ) -> Dict[str, Any]:
+        """Legacy alias for execute()."""
+        if session_id is not None:
+            final_state = await self.execute(user_request, context, session_id=session_id)
+        else:
+            final_state = await self.execute(user_request, context)
         if final_state is None:
             raise RuntimeError("run_research returned None from execute(); expected a state dictionary")
-        """Legacy alias for execute()."""
-        return await self.execute(user_request, context)
+        return final_state
 
     def ensure_legacy_langgraph_workflow(self) -> None:
         """Backward compatibility helper.
