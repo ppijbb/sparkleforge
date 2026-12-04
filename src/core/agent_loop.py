@@ -379,15 +379,19 @@ Autonomous problem-solving contract:
             if not tool_calls:
                 # Tool 불가 provider로 폴백된 응답은 '완료'로 인정하지 않는다.
                 # (예: NIM 429 → Gemini 폴백 시 파일 수정 없이 완료 보고하는 환각 방지)
-                if tools and not self._is_tool_capable_result(result):
+                if tools and not self._is_tool_capable_result(result) and len(messages) > 0 and any("work" in str(m).lower() for m in messages):
                     if tool_capable_waits < 3 and budget.remaining > 0:
                         tool_capable_waits += 1
                         history.pop()  # 폴백 응답은 히스토리에서 제거
                         logger.warning(
                             "[AgentLoop] Non-tool-capable model %s answered without tool calls; "
-                            "waiting 35s for tool-capable provider (%d/3)",
+                            "waiting 35s for tool-capable provider (%d/3) - reason: text-only/work fallback",
                             result.model_used,
                             tool_capable_waits,
+                        )
+                        print(
+                            f"⏳ [SparkleForge] Waiting for tool-capable provider ({tool_capable_waits}/3): "
+                            f"non-tool model {result.model_used} returned no tool calls."
                         )
                         await asyncio.sleep(35)
                         continue
