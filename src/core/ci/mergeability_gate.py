@@ -49,6 +49,37 @@ def _blocking_checks_present(status_check_rollup: list[dict]) -> bool:
     return any(_check_name(c) not in _NON_BLOCKING_CHECKS for c in (status_check_rollup or []))
 
 
+def evaluate_blocking_checks(status_check_rollup: list[dict]) -> tuple[str, list[str]]:
+    """Classify blocking PR checks into ('empty' | 'pending' | 'failed' | 'passed', details).
+
+    Non-blocking benchmark/preview checks (_NON_BLOCKING_CHECKS) are ignored so
+    optional variance (such as Acceptance scenario scoring) never triggers PR
+    closure in sparkleforge-auto-fix.yml.
+    """
+    blocking = [
+        c for c in (status_check_rollup or []) if _check_name(c) not in _NON_BLOCKING_CHECKS
+    ]
+    if not blocking:
+        return "empty", []
+
+    failed = []
+    pending = []
+    for check in blocking:
+        name = _check_name(check) or "unnamed-check"
+        status = check.get("status")
+        conclusion = check.get("conclusion")
+        if status != "COMPLETED":
+            pending.append(f"{name}: {status}")
+        elif conclusion is not None and conclusion not in ("SUCCESS", "SKIPPED", "NEUTRAL"):
+            failed.append(f"{name}: {conclusion}")
+
+    if failed:
+        return "failed", failed
+    if pending:
+        return "pending", pending
+    return "passed", [f"{_check_name(c)}: {c.get('conclusion')}" for c in blocking]
+
+
 def check_mechanical_mergeability(pr: dict) -> MergeabilityVerdict:
     """pr: a `gh pr view`/`gh pr list` JSON object with isDraft (or draft),
     mergeable, mergeStateStatus, and statusCheckRollup fields.

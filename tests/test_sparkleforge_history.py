@@ -270,3 +270,49 @@ def test_fetch_recent_patch_failures_fails_open_on_query_error(monkeypatch):
     monkeypatch.setattr(history, "get_supabase_client", lambda: _BoomClient())
 
     assert history.fetch_recent_patch_failures("1616") == []
+
+
+def test_local_sqlite_persists_sessions_turns_and_cleanup_without_supabase(tmp_path, monkeypatch):
+    monkeypatch.setenv("SPARKLEFORGE_HISTORY_DB", str(tmp_path / "local_history.db"))
+    monkeypatch.setattr(history, "get_supabase_client", lambda: None)
+
+    sid = history.start_history_session("mcp", title="한화시스템 주가 전망은?")
+    history.log_history_event(sid, "message", "한화시스템 주가 전망은?", role="user")
+    history.log_history_event(sid, "step", "Completed stage: analyze_objectives", role="system")
+    history.log_history_event(sid, "message", "방산 수주 호조로 긍정적", role="assistant")
+    history.end_history_session(sid, "succeeded")
+
+    sessions = history.list_history_sessions()
+    assert len(sessions) == 1
+    assert sessions[0]["session_id"] == sid
+    assert sessions[0]["status"] == "succeeded"
+    assert sessions[0]["turn_count"] == 1
+    assert sessions[0]["event_count"] == 3
+
+    # Multi-turn resume on same session_id increments turn_count and preserves history
+    resumed_sid = history.start_history_session("mcp", session_id=sid, title="ignored override")
+    assert resumed_sid == sid
+    history.log_history_event(sid, "message", "LIG넥스원과 비교해줘", role="user")
+    history.log_history_event(sid, "message", "양사 비교 요약", role="assistant")
+    history.end_history_session(sid, "succeeded")
+
+    detail = history.get_history_session(sid)
+    assert detail is not None
+    assert detail["turn_count"] == 2
+    assert detail["title"] == "한화시스템 주가 전망은?"
+    turns = history.get_session_conversation_turns(sid)
+    assert [t["role"] for t in turns] == ["user", "assistant", "user", "assistant"]
+    assert turns[2]["content"] == "LIG넥스원과 비교해줘"
+
+    assert history.delete_history_session(sid) is True
+    assert history.get_history_session(sid) is None
+
+    # clear_history_sessions preserves running sessions when keep_running=True
+    s_done = history.start_history_session("sdk", title="done")
+    history.end_history_session(s_done, "succeeded")
+    s_run = history.start_history_session("sdk", title="active")
+    removed = history.clear_history_sessions(keep_running=True)
+    assert removed == 1
+    remaining_ids = [s["session_id"] for s in history.list_history_sessions()]
+    assert remaining_ids == [s_run]
+    history.stop_history_worker()

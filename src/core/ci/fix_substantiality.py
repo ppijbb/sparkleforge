@@ -127,10 +127,84 @@ def _issue_targets_changed_trivial_files(
     return False
 
 
+def _is_comment_line_for_path(path: str, line: str) -> bool:
+    stripped = line.strip()
+    if not stripped:
+        return True
+    lower_path = path.lower()
+    if lower_path.endswith((".md", ".markdown", ".html", ".htm")):
+        return stripped.startswith("<!--") and stripped.endswith("-->")
+    if lower_path.endswith((".py", ".sh", ".yml", ".yaml", ".toml")) and not stripped.startswith("#!"):
+        return stripped.startswith("#")
+    if lower_path.endswith((".js", ".ts", ".tsx", ".jsx", ".rs", ".go", ".c", ".cpp", ".h")):
+        return stripped.startswith("//") or (
+            stripped.startswith("/*") and stripped.endswith("*/")
+        )
+    return False
+
+
+def _is_comment_only_diff(diff_text: str) -> bool:
+    """Return True when the diff removes zero non-blank lines and only adds comments."""
+    current_path = ""
+    saw_added_non_blank = False
+    in_html_block = False
+    in_c_block = False
+
+    for raw_line in diff_text.splitlines():
+        if raw_line.startswith("+++ "):
+            header = raw_line[4:].strip()
+            current_path = header[2:] if header.startswith("b/") else header
+            in_html_block = False
+            in_c_block = False
+            continue
+        if raw_line.startswith("--- ") or raw_line.startswith("diff --git ") or raw_line.startswith("@@"):
+            continue
+        if raw_line.startswith("-"):
+            if raw_line[1:].strip():
+                return False
+        elif raw_line.startswith("+"):
+            content = raw_line[1:]
+            stripped = content.strip()
+            if not stripped:
+                continue
+            saw_added_non_blank = True
+            lower_path = current_path.lower()
+
+            if lower_path.endswith((".md", ".markdown", ".html", ".htm")):
+                if in_html_block:
+                    if "-->" in stripped:
+                        in_html_block = False
+                    continue
+                if stripped.startswith("<!--"):
+                    if "-->" not in stripped:
+                        in_html_block = True
+                    continue
+            elif lower_path.endswith((".js", ".ts", ".tsx", ".jsx", ".rs", ".go", ".c", ".cpp", ".h")):
+                if in_c_block:
+                    if "*/" in stripped:
+                        in_c_block = False
+                    continue
+                if stripped.startswith("/*"):
+                    if "*/" not in stripped:
+                        in_c_block = True
+                    continue
+
+            if not _is_comment_line_for_path(current_path, content):
+                return False
+    return saw_added_non_blank
+
+
 def assess_fix_substantiality(
     *, issue_text: str, diff_text: str, changed_files: list[str], changed_lines: int
 ) -> SubstantialityVerdict:
     unchecked = count_unchecked(issue_text)
+    if _is_comment_only_diff(diff_text):
+        return SubstantialityVerdict(
+            substantial=False,
+            reason=" (the diff only adds comments without substantive changes)",
+            unchecked=unchecked,
+        )
+
     substantial = compute_checklist_heuristic(unchecked, changed_files, changed_lines)
     if not substantial and _issue_targets_changed_trivial_files(
         issue_text, changed_files, changed_lines

@@ -10,8 +10,8 @@ from src.core.mcp_integration.executors.code import _execute_code_tool_sync
 from src.core.mcp_integration.executors.data import _execute_data_tool_sync
 from src.core.mcp_integration.executors.search import _execute_search_tool_sync
 from src.core.mcp_integration.mcp_runtime import (
-    BaseTool,
     LANGCHAIN_AVAILABLE,
+    BaseTool,
     StructuredTool,
     project_root,
 )
@@ -122,10 +122,25 @@ class ToolRegistrationMixin:
                         return fetch_wrapper
                     elif tool_name_str == "filesystem":
 
-                        def filesystem_wrapper(path: str, operation: str = "read") -> str:
-                            return _execute_data_tool_sync(
-                                "filesystem", {"path": path, "operation": operation}
-                            )
+                        def filesystem_wrapper(
+                            path: str = ".",
+                            operation: str = "read",
+                            content: str = "",
+                            recursive: bool = False,
+                            old_string: str = "",
+                            new_string: str = "",
+                        ) -> str:
+                            params: Dict[str, Any] = {
+                                "path": path,
+                                "operation": operation,
+                                "recursive": recursive,
+                            }
+                            if content:
+                                params["content"] = content
+                            if old_string or new_string:
+                                params["old_string"] = old_string
+                                params["new_string"] = new_string
+                            return _execute_data_tool_sync("filesystem", params)
 
                         return filesystem_wrapper
                     else:
