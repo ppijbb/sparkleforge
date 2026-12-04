@@ -6,8 +6,8 @@ from datetime import datetime, timezone
 from typing import Any, Dict
 from unittest.mock import AsyncMock, patch
 
-from src.core import researcher_config
 import src.sdk as sdk
+from src.core import researcher_config
 
 
 def test_run_loads_config_when_not_loaded(monkeypatch):
@@ -191,3 +191,50 @@ def test_run_swallows_on_progress_exceptions(monkeypatch):
         result = asyncio.run(sdk.run("prompt", on_progress=raising_on_progress))
 
     assert result == {"content": "ok"}
+
+
+def test_ensure_config_loaded_thread_and_cross_loop_safe(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setattr(researcher_config, "config", None)
+    load_calls = []
+
+    def slow_load():
+        load_calls.append(1)
+        researcher_config.config = object()
+
+    monkeypatch.setattr(researcher_config, "load_config_from_env", slow_load)
+
+    with patch("src.core.autonomous_orchestrator.AutonomousOrchestrator") as MockOrch:
+        MockOrch.return_value.run_research = AsyncMock(return_value={"content": "ok"})
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futures = [pool.submit(lambda: asyncio.run(sdk.run("parallel"))) for _ in range(12)]
+            for f in futures:
+                assert f.result() == {"content": "ok"}
+
+    assert len(load_calls) == 1
+
+
+def test_run_multi_turn_session_hydrates_prior_conversation(monkeypatch):
+    monkeypatch.setattr(researcher_config, "config", object())
+    captured_contexts = []
+
+    with patch("src.core.autonomous_orchestrator.AutonomousOrchestrator") as MockOrch:
+        async def fake_run_research(prompt, context=None, session_id=None):
+            captured_contexts.append((prompt, dict(context or {}), session_id))
+            return {"final_report": f"Report for: {prompt}"}
+
+        MockOrch.return_value.run_research = fake_run_research
+        r1 = asyncio.run(sdk.run("한화시스템 주가 전망은?", session_id="sess-hanwha"))
+        r2 = asyncio.run(sdk.run("LIG넥스원과 밸류에이션 비교해줘", session_id="sess-hanwha"))
+
+    assert r1["session_id"] == "sess-hanwha"
+    assert r2["session_id"] == "sess-hanwha"
+    assert len(captured_contexts) == 2
+    _p2, ctx2, sid2 = captured_contexts[1]
+    assert sid2 == "sess-hanwha"
+    prior = ctx2.get("conversation_history") or []
+    assert len(prior) == 2
+    assert prior[0] == {"role": "user", "content": "한화시스템 주가 전망은?"}
+    assert prior[1]["role"] == "assistant"
+    assert "Report for: 한화시스템 주가 전망은?" in prior[1]["content"]

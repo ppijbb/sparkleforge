@@ -13,53 +13,148 @@ import time
 
 import requests
 
+from src.core.llm_manager.types import get_real_api_key
+
 # :free -- the previous default (google/gemini-2.5-flash) is a paid model this
 # project's free-tier OpenRouter key can't pay for (see issue #1761); this one
 # is NVIDIA + nano-sized + $0 on OpenRouter, in line with the project's own
 # lite-model bet rather than reaching for a bigger paid model.
-DEFAULT_VISION_MODEL = os.getenv("CLI_UX_AUDIT_VISION_MODEL", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free")
+DEFAULT_VISION_MODEL = os.getenv(
+    "CLI_UX_AUDIT_VISION_MODEL", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+)
+DEFAULT_GEMINI_VISION_MODEL = os.getenv(
+    "CLI_UX_AUDIT_GEMINI_MODEL", "gemini-3.1-flash-lite-preview"
+)
+DEFAULT_FREE_OPENAI_URL = "https://text.pollinations.ai/openai"
 
 
-def call_vision_judge(
-    prompt_text: str, image_data_urls: list[str], *, model: str = DEFAULT_VISION_MODEL, timeout: int = 120, max_retries: int = 3
-) -> str:
-    api_key = os.getenv("OPENROUTER_API_KEY")
-    if not api_key:
-        raise ValueError("OPENROUTER_API_KEY not found")
+def _call_gemini_vision(prompt_text: str, image_data_urls: list[str], google_key: str, timeout: int) -> str:
+    parts: list[dict] = [{"text": prompt_text}]
+    for data_url in image_data_urls:
+        if data_url.startswith("data:") and ";base64," in data_url:
+            header, b64 = data_url.split(";base64,", 1)
+            mime = header[len("data:") :] or "image/png"
+            parts.append({"inlineData": {"mimeType": mime, "data": b64}})
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{DEFAULT_GEMINI_VISION_MODEL}:generateContent"
+    resp = requests.post(
+        url,
+        params={"key": google_key},
+        json={
+            "contents": [{"parts": parts}],
+            "generationConfig": {"temperature": 0.1, "maxOutputTokens": 4096},
+        },
+        timeout=timeout,
+    )
+    if resp.status_code != 200:
+        raise RuntimeError(f"Gemini vision {resp.status_code}: {resp.text[:200]}")
+    body = resp.json()
+    candidates = body.get("candidates") or []
+    if not candidates:
+        raise RuntimeError("Gemini vision returned no candidates")
+    out_parts = candidates[0].get("content", {}).get("parts") or []
+    text = "".join(
+        p.get("text", "") for p in out_parts if isinstance(p, dict) and not p.get("thought")
+    )
+    if not text:
+        text = "".join(p.get("text", "") for p in out_parts if isinstance(p, dict))
+    if not text:
+        raise RuntimeError("Gemini vision returned empty text")
+    return text
 
+
+def _call_free_vision_fallback(prompt_text: str, image_data_urls: list[str], timeout: int) -> str:
+    endpoint = os.getenv("SPARKLE_FREE_OPENAI_URL", DEFAULT_FREE_OPENAI_URL)
     content: list[dict] = [{"type": "text", "text": prompt_text}]
     for url in image_data_urls:
         content.append({"type": "image_url", "image_url": {"url": url}})
-
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-        "HTTP-Referer": "https://mcp-agent.local",
-        "X-Title": "SparkleForge CLI UX Audit",
-    }
     payload = {
-        "model": model,
+        "model": os.getenv("SPARKLE_FREE_MODEL", "openai"),
         "messages": [{"role": "user", "content": content}],
         "max_tokens": 4096,
     }
+    resp = requests.post(endpoint, json=payload, timeout=timeout)
+    if resp.status_code == 400:
+        # Fallback to text-only prompt (which already embeds the full PTY transcripts)
+        resp = requests.post(
+            endpoint,
+            json={
+                "model": os.getenv("SPARKLE_FREE_MODEL", "openai"),
+                "messages": [{"role": "user", "content": prompt_text}],
+                "max_tokens": 4096,
+            },
+            timeout=timeout,
+        )
+    if resp.status_code != 200:
+        raise RuntimeError(f"Free vision fallback {resp.status_code}: {resp.text[:200]}")
+    data = resp.json()
+    return data["choices"][0]["message"]["content"]
+
+
+def call_vision_judge(
+    prompt_text: str,
+    image_data_urls: list[str],
+    *,
+    model: str = DEFAULT_VISION_MODEL,
+    timeout: int = 120,
+    max_retries: int = 3,
+) -> str:
+    api_key = get_real_api_key("OPENROUTER_API_KEY")
+    google_key = get_real_api_key("GOOGLE_API_KEY") or get_real_api_key("GEMINI_API_KEY")
+    free_fallback = os.getenv("SPARKLE_FREE_FALLBACK_ON_ERROR", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+    if not api_key and not google_key and not free_fallback:
+        raise ValueError("OPENROUTER_API_KEY not found")
 
     last_error: object = None
-    for attempt in range(max_retries):
-        response = requests.post(
-            "https://openrouter.ai/api/v1/chat/completions", headers=headers, json=payload, timeout=timeout
-        )
-        if response.status_code == 200:
-            data = response.json()
-            # Free-tier upstream capacity errors (e.g. NVIDIA's ResourceExhausted) come
-            # back as HTTP 200 with an "error" body instead of a real non-200 status,
-            # so raise_for_status() alone won't catch them -- check the body too.
-            if "error" not in data:
-                return data["choices"][0]["message"]["content"]
-            last_error = data["error"]
-        else:
-            last_error = {"status": response.status_code, "body": response.text[:200]}
+    if api_key:
+        content: list[dict] = [{"type": "text", "text": prompt_text}]
+        for url in image_data_urls:
+            content.append({"type": "image_url", "image_url": {"url": url}})
 
-        if attempt < max_retries - 1:
-            time.sleep(2**attempt)
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://mcp-agent.local",
+            "X-Title": "SparkleForge CLI UX Audit",
+        }
+        payload = {
+            "model": model,
+            "messages": [{"role": "user", "content": content}],
+            "max_tokens": 4096,
+        }
+
+        for attempt in range(max_retries):
+            response = requests.post(
+                "https://openrouter.ai/api/v1/chat/completions",
+                headers=headers,
+                json=payload,
+                timeout=timeout,
+            )
+            if response.status_code == 200:
+                data = response.json()
+                if "error" not in data:
+                    return data["choices"][0]["message"]["content"]
+                last_error = data["error"]
+            else:
+                last_error = {"status": response.status_code, "body": response.text[:200]}
+
+            if attempt < max_retries - 1:
+                time.sleep(2**attempt)
+
+    if google_key:
+        try:
+            return _call_gemini_vision(prompt_text, image_data_urls, google_key, timeout)
+        except Exception as gem_err:
+            last_error = f"{last_error}; gemini: {gem_err}" if last_error else gem_err
+
+    if free_fallback:
+        try:
+            return _call_free_vision_fallback(prompt_text, image_data_urls, timeout)
+        except Exception as free_err:
+            last_error = f"{last_error}; free: {free_err}" if last_error else free_err
 
     raise RuntimeError(f"OpenRouter vision judge failed after {max_retries} attempts: {last_error}")
