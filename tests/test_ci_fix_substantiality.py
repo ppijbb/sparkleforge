@@ -104,6 +104,39 @@ class TestAssessFixSubstantiality:
         assert verdict.substantial is True
         assert verdict.reason == ""
 
+    def test_html_or_code_comment_only_addition_is_rejected_as_not_substantial(self):
+        fake_readme_diff = (
+            "diff --git a/README.md b/README.md\n"
+            "--- a/README.md\n"
+            "+++ b/README.md\n"
+            "@@ -1,2 +1,3 @@\n"
+            " # SparkleForge\n"
+            "+<!-- Momentum evaluation #2114 validated -->\n"
+        )
+        verdict = assess_fix_substantiality(
+            issue_text="report(momentum): rigorous engineering evaluation",
+            diff_text=fake_readme_diff,
+            changed_files=["README.md"],
+            changed_lines=1,
+        )
+        assert verdict.substantial is False
+        assert "only adds comments" in verdict.reason
+
+        fake_py_comment_diff = (
+            "diff --git a/src/core/foo.py b/src/core/foo.py\n"
+            "--- a/src/core/foo.py\n"
+            "+++ b/src/core/foo.py\n"
+            "@@ -1,2 +1,3 @@\n"
+            "+# validated fix for delegate_to_agent\n"
+        )
+        verdict_py = assess_fix_substantiality(
+            issue_text="Fix `delegate_to_agent` bug.",
+            diff_text=fake_py_comment_diff,
+            changed_files=["src/core/foo.py"],
+            changed_lines=1,
+        )
+        assert verdict_py.substantial is False
+
     def test_scope_overlap_can_downgrade_true_to_false(self):
         issue_text = "Add `delegate_to_agent` for real this time."
         verdict = assess_fix_substantiality(
@@ -128,6 +161,20 @@ class TestAssessFixSubstantiality:
         assert verdict.substantial is False
         assert verdict.reason == ""
         assert verdict.unchecked == 1
+
+    def test_explicitly_targeted_docs_or_workflow_issue_with_real_diff_is_substantial(self):
+        issue_text = (
+            "# docs(mcp): document hosted mcp endpoint setup in `docs/hosted_mcp.md`\n\n"
+            "- [ ] Document server entrypoint and auth in `docs/hosted_mcp.md`.\n"
+        )
+        verdict = assess_fix_substantiality(
+            issue_text=issue_text,
+            diff_text="+## Hosted MCP Server\n+Run uvicorn with bearer auth.\n+Configure TLS.\n+Verify health.\n",
+            changed_files=["docs/hosted_mcp.md"],
+            changed_lines=12,
+        )
+        assert verdict.substantial is True
+        assert verdict.reason == ""
 
 
 class TestGatherDiffStats:

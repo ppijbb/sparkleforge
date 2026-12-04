@@ -2,8 +2,14 @@ name: Reset Stale Auto-Fix/Nightwelding-Failed Labels
 
 on:
   schedule:
-    - cron: "0 */3 * * *"
+    - cron: "0 4 * * 1"
   workflow_dispatch:
+    inputs:
+      include_auto_fix_failed:
+        description: "Also clear auto-fix-failed (default false so Nightwelding can sweep failed daytime issues)"
+        required: false
+        default: "false"
+        type: string
 
 jobs:
   reset-failed-labels:
@@ -11,24 +17,32 @@ jobs:
     permissions:
       issues: write
     steps:
-      - name: Clear auto-fix-failed/nightwelding-failed so the sweeps can retry these issues
+      - name: Clear stale nightwelding-failed labels (preserving auto-fix-failed for Nightwelding)
         env:
           GH_TOKEN: ${{ secrets.PAT }}
           HAS_PAT: ${{ secrets.PAT != '' }}
+          EVENT_NAME: ${{ github.event_name }}
+          INCLUDE_AUTO_FIX: ${{ github.event.inputs.include_auto_fix_failed || 'false' }}
         run: |
           if [ "$HAS_PAT" != "true" ]; then
-            echo "::error::PAT repository secret is required to reset auto-fix-failed/nightwelding-failed labels."
+            echo "::error::PAT repository secret is required to reset failure labels."
             exit 1
           fi
 
-          for LABEL in auto-fix-failed nightwelding-failed; do
+          CUTOFF_ISO=$(python3 -c 'from datetime import datetime, timedelta, timezone; print((datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
+          LABELS="nightwelding-failed"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INCLUDE_AUTO_FIX" = "true" ]; then
+            LABELS="auto-fix-failed nightwelding-failed"
+          fi
+
+          for LABEL in $LABELS; do
             gh issue list \
               --repo "${{ github.repository }}" \
               --state open \
               --label "$LABEL" \
               --limit 100 \
-              --json number \
-              --jq '.[].number' |
+              --json number,updatedAt \
+              --jq ".[] | select(\"$EVENT_NAME\" == \"workflow_dispatch\" or .updatedAt <= \"$CUTOFF_ISO\") | .number" |
             while read -r NUMBER; do
               [ -n "$NUMBER" ] || continue
               echo "Clearing $LABEL on #$NUMBER."

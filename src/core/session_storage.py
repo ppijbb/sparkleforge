@@ -5,11 +5,11 @@
 트랜잭션 지원 추가 (Phase 1).
 """
 
+import asyncio
 import gzip
 import json
 import logging
 import sqlite3
-import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -857,7 +857,8 @@ def get_session_storage() -> SessionStorage:
     if _session_storage is None:
         import os
 
-        storage_path = os.getenv("SESSION_STORAGE_PATH", "./storage/sessions")
+        default_storage = str(Path.home() / ".sparkleforge" / "sessions")
+        storage_path = os.getenv("SESSION_STORAGE_PATH", default_storage)
         use_database = os.getenv("SESSION_USE_DATABASE", "true").lower() == "true"
         compress = os.getenv("SESSION_COMPRESS", "true").lower() == "true"
         _session_storage = SessionStorage(
