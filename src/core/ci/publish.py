@@ -75,13 +75,11 @@ def commit_push_and_open_pr(
             "--head", branch,
             "--title", pr_title,
             "--body", pr_body,
-            "--force",
-            "--json", "url",
-            "--jq", ".url",
         ]
         if labels:
             cmd.extend(["--label", ",".join(labels)])
         proc = _run(cmd, cwd=repo_root)
-        pr_url = proc.stdout.strip() if proc.stdout else None
+        lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+        pr_url = lines[-1] if lines else None
 
     return PublishResult(committed=True, pushed=True, pr_url=pr_url)

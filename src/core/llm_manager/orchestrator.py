@@ -7,11 +7,11 @@ this package (model registry, routing, provider adapters, cascade/fallback)
 and adds the main execute_with_model dispatcher and weighted_ensemble.
 """
 
+import asyncio
 import logging
+import os
 import sys
 import time
-import asyncio
-import os
 from typing import Any, Dict, List
 
 import requests
@@ -24,7 +24,11 @@ from src.core.llm_manager.progress import with_progress
 from src.core.llm_manager.providers import ProviderAdaptersMixin
 from src.core.llm_manager.routing import RoutingMixin
 from src.core.llm_manager.types import ModelConfig, ModelResult, TaskType
-from src.core.researcher_config import get_agent_config, get_cascade_config, get_llm_config
+from src.core.researcher_config import (
+    get_agent_config,
+    get_cascade_config,
+    get_llm_config,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -308,6 +312,24 @@ class MultiModelOrchestrator(
                         skip_providers=["nvidia"],
                         **kwargs,
                     )
+            elif not use_cascade_for_provider and model_provider == "free":
+                logger.info(f"Executing with zero-key free model: {model_name_clean}")
+                try:
+                    result = await self._run_with_feedback(
+                        self._execute_free_model(model_name_clean, prompt, system_message, **kwargs),
+                        "free", model_name_clean
+                    )
+                except Exception as error:
+                    logger.warning(
+                        f"Free model {model_name_clean} failed: {error}, trying fallback..."
+                    )
+                    result, actual_model_used = await self._try_fallback_models(
+                        task_type,
+                        prompt,
+                        system_message,
+                        skip_providers=["free"],
+                        **kwargs,
+                    )
             elif not use_cascade_for_provider:
                 raise ValueError(f"Unknown provider: {model_provider}")
 
@@ -511,7 +533,11 @@ class MultiModelOrchestrator(
                 best_score = score
                 best_model = model_name
 
-        return best_model or "gemini-flash-lite"
+        if best_model:
+            return best_model
+        if "gemini-flash-lite" in self.models:
+            return "gemini-flash-lite"
+        return next(iter(self.models), "free/openai")
 
 
 # Global orchestrator instance (lazy initialization)

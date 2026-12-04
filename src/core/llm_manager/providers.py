@@ -28,6 +28,7 @@ from src.core.llm_manager.model_registry import (
     SAFETY_SETTINGS_BLOCK_NONE,
     _parse_openrouter_json_response,
 )
+from src.core.llm_manager.types import get_real_api_key
 from src.core.observability import get_langfuse_run_config
 
 logger = logging.getLogger(__name__)
@@ -81,7 +82,8 @@ class ProviderAdaptersMixin:
         """Convert the harness's OpenAI-style history into Gemini's turn-based
         `contents` shape, preserving prior tool calls/results (#1530) instead of
         dropping them -- gemini-flash-lite has no other way to know a tool call
-        already happened and keeps re-issuing it otherwise."""
+        already happened and keeps re-issuing it otherwise.
+        """
         turns = list(history_messages) + [{"role": "user", "content": prompt}]
         contents: list[Dict[str, Any]] = []
         for msg in turns:
@@ -205,7 +207,8 @@ class ProviderAdaptersMixin:
 
     def _proto_to_python(self, value: Any) -> Any:
         """Recursively convert protobuf MapComposite/RepeatedComposite values
-        (e.g. FunctionCall.args) into plain dict/list/scalar so json.dumps works."""
+        (e.g. FunctionCall.args) into plain dict/list/scalar so json.dumps works.
+        """
         if hasattr(value, "items"):
             return {k: self._proto_to_python(v) for k, v in value.items()}
         if isinstance(value, (str, bytes)):
@@ -453,7 +456,7 @@ class ProviderAdaptersMixin:
             messages.append({"role": "user", "content": prompt})
 
         # OpenRouter API 직접 호출
-        api_key = os.getenv("OPENROUTER_API_KEY")
+        api_key = get_real_api_key("OPENROUTER_API_KEY")
         if not api_key:
             raise ValueError("OPENROUTER_API_KEY not found")
 
@@ -976,6 +979,113 @@ class ProviderAdaptersMixin:
             logger.error(f"NVIDIA NIM API error: {e}")
             raise RuntimeError(f"NVIDIA NIM model {model_name} failed: {e}")
 
+
+    async def _execute_free_model(
+        self, model_name: str, prompt: str, system_message: str = None, **kwargs
+    ) -> Dict[str, Any]:
+        """API 키 없이 동작하는 OpenAI-호환 무료 엔드포인트 / 로컬 Ollama 실행."""
+        model_config = self.models[model_name]
+        allowed_kwargs = {
+            "temperature",
+            "max_tokens",
+            "top_p",
+            "tools",
+            "tool_choice",
+            "stop",
+        }
+        api_kwargs = {k: v for k, v in kwargs.items() if k in allowed_kwargs}
+        max_tokens = api_kwargs.pop("max_tokens", model_config.max_tokens)
+        history = kwargs.pop("history_messages", [])
+
+        messages = []
+        if system_message:
+            messages.append({"role": "system", "content": system_message})
+        if history:
+            messages.extend(history)
+        if not history or history[-1].get("content") != prompt:
+            messages.append({"role": "user", "content": prompt})
+
+        if model_name == "free/ollama":
+            endpoint = os.getenv(
+                "SPARKLE_OLLAMA_OPENAI_URL",
+                "http://127.0.0.1:11434/v1/chat/completions",
+            )
+        else:
+            endpoint = os.getenv(
+                "SPARKLE_FREE_OPENAI_URL",
+                "https://text.pollinations.ai/openai",
+            )
+
+        payload: Dict[str, Any] = {
+            "model": model_config.model_id,
+            "messages": messages,
+            "temperature": api_kwargs.pop("temperature", model_config.temperature),
+            "max_tokens": max_tokens,
+            **api_kwargs,
+        }
+        headers = {"Content-Type": "application/json"}
+
+        def _post(req_payload: Dict[str, Any]):
+            return requests.post(endpoint, headers=headers, json=req_payload, timeout=60)
+
+        response = None
+        for attempt in range(3):
+            response = await asyncio.get_running_loop().run_in_executor(
+                None, lambda: _post(payload)
+            )
+            if response.status_code == 400 and "tools" in payload:
+                payload = {
+                    k: v for k, v in payload.items() if k not in ("tools", "tool_choice")
+                }
+                response = await asyncio.get_running_loop().run_in_executor(
+                    None, lambda: _post(payload)
+                )
+            if response.status_code == 200:
+                break
+            body_text = response.text or ""
+            if response.status_code in (402, 429) and (
+                "FREE_LIMIT" in body_text or "retry after" in body_text.lower()
+            ) and attempt < 2:
+                import re
+
+                m = re.search(r"retry after\s+(\d+)\s*s", body_text, re.IGNORECASE)
+                wait_seconds = min(int(m.group(1)) + 2, 55) if m else 15 * (attempt + 1)
+                logger.info(
+                    "Zero-key free endpoint rate-paced (attempt %d/3); waiting %ds...",
+                    attempt + 1,
+                    wait_seconds,
+                )
+                await asyncio.sleep(wait_seconds)
+                continue
+            break
+
+        if response is None or response.status_code != 200:
+            snippet = (response.text if response is not None else "")[:200]
+            code = response.status_code if response is not None else "no-response"
+            raise RuntimeError(f"Free LLM endpoint error: HTTP {code}: {snippet}")
+
+        data = response.json()
+        choices = data.get("choices") or []
+        if not choices:
+            raise RuntimeError("Free LLM endpoint returned no choices")
+        message = choices[0].get("message") or {}
+        content = message.get("content") or ""
+        tool_calls = message.get("tool_calls") or []
+        usage = data.get("usage") or {}
+
+        return {
+            "content": content,
+            "confidence": 0.8,
+            "quality_score": 0.8,
+            "metadata": {
+                "model": model_name,
+                "provider": "free",
+                "model_id": data.get("model") or model_config.model_id,
+                "tokens_used": usage.get("total_tokens") or (len(content.split()) if content else 0),
+                "usage": usage,
+                "tool_calls": tool_calls,
+            },
+        }
 
     async def _execute_langchain_model(
         self, model_name: str, prompt: str, system_message: str = None, **kwargs

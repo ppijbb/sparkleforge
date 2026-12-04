@@ -6,11 +6,53 @@ since TaskType/execute_llm_task are imported by ~30 files across the repo --
 importing TaskType should not pull in the whole provider/orchestrator stack.
 """
 
+import os
+import time
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
-import time
+_PLACEHOLDER_KEY_VALUES = frozenset(
+    {
+        "changeme",
+        "replace_me",
+        "replaceme",
+        "your_api_key",
+        "your_key_here",
+        "none",
+        "null",
+        "todo",
+        "xxx",
+    }
+)
+
+
+def is_placeholder_api_key(value: str | None) -> bool:
+    """Return True when value is empty or an unedited template placeholder."""
+    if value is None:
+        return True
+    cleaned = value.strip()
+    if not cleaned:
+        return True
+    lowered = cleaned.lower()
+    if lowered in _PLACEHOLDER_KEY_VALUES:
+        return True
+    if lowered.startswith("your_") and lowered.endswith("_here"):
+        return True
+    if lowered.startswith("<") and lowered.endswith(">"):
+        return True
+    return False
+
+
+def get_real_api_key(env_name: str) -> str:
+    """Return stripped API key from environment, or '' if unset/placeholder."""
+    raw = os.getenv(env_name, "")
+    return "" if is_placeholder_api_key(raw) else raw.strip()
+
+
+def has_real_api_key(*env_names: str) -> bool:
+    """Return True if at least one named env var holds a non-placeholder key."""
+    return any(bool(get_real_api_key(name)) for name in env_names)
 
 
 class TaskType(Enum):
@@ -38,6 +80,7 @@ class Provider(Enum):
     OPENAI = "openai"
     LOCAL = "local"
     NVIDIA = "nvidia"
+    FREE = "free"
 
 
 @dataclass
@@ -58,12 +101,12 @@ class ModelConfig:
     # grounds. Set this for models with a known small org-level TPM limit
     # (e.g. a free tier) so the cascade can skip them for oversized requests
     # instead of hitting a deterministic 413 (#1339).
-    context_limit_tokens: Optional[int] = None
+    context_limit_tokens: int | None = None
     # Wall-clock timestamp (seconds since epoch) at which the learned
     # ``context_limit_tokens`` was last observed from a provider 413 response.
     # Used to re-validate the learned limit after a configurable interval so a
     # transient TPM throttle cannot permanently shrink the model pool (#1349).
-    context_limit_learned_at: Optional[float] = None
+    context_limit_learned_at: float | None = None
 
 @dataclass
 class ModelResult:

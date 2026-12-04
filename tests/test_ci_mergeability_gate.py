@@ -1,4 +1,7 @@
-from src.core.ci.mergeability_gate import check_mechanical_mergeability
+from src.core.ci.mergeability_gate import (
+    check_mechanical_mergeability,
+    evaluate_blocking_checks,
+)
 
 
 def _pr(**overrides):
@@ -77,3 +80,40 @@ def test_all_clear_is_ready():
 def test_non_clean_merge_state_with_no_checks_still_blocks():
     verdict = check_mechanical_mergeability(_pr(mergeStateStatus="UNSTABLE"))
     assert verdict.ready is False
+
+
+def test_optional_benchmark_check_failure_does_not_block_when_merge_gate_passes():
+    verdict = check_mechanical_mergeability(
+        _pr(
+            mergeStateStatus="UNSTABLE",
+            statusCheckRollup=[
+                {"name": "Commit message policy", "status": "COMPLETED", "conclusion": "SUCCESS"},
+                {"name": "Python syntax", "status": "COMPLETED", "conclusion": "SUCCESS"},
+                {"name": "Acceptance scenario scoring", "status": "COMPLETED", "conclusion": "FAILURE"},
+            ],
+        )
+    )
+    assert verdict.ready is True
+
+
+def test_evaluate_blocking_checks_ignores_optional_scenario_failure():
+    state, details = evaluate_blocking_checks(
+        [
+            {"name": "Commit message policy", "status": "COMPLETED", "conclusion": "SUCCESS"},
+            {"name": "Pytest (fast subset)", "status": "COMPLETED", "conclusion": "SUCCESS"},
+            {"name": "Acceptance scenario scoring", "status": "COMPLETED", "conclusion": "FAILURE"},
+        ]
+    )
+    assert state == "passed"
+    assert any("Commit message policy" in d for d in details)
+
+
+def test_evaluate_blocking_checks_reports_failed_blocking_check():
+    state, details = evaluate_blocking_checks(
+        [
+            {"name": "Commit message policy", "status": "COMPLETED", "conclusion": "SUCCESS"},
+            {"name": "Pytest (fast subset)", "status": "COMPLETED", "conclusion": "FAILURE"},
+        ]
+    )
+    assert state == "failed"
+    assert details == ["Pytest (fast subset): FAILURE"]

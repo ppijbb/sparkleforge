@@ -75,3 +75,24 @@ def test_raises_after_exhausting_retries(monkeypatch):
 
     with pytest.raises(RuntimeError, match="ResourceExhausted"):
         call_vision_judge("judge this", ["data:image/png;base64,abc"], max_retries=2)
+
+
+def test_falls_back_to_gemini_vision_when_openrouter_429s(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setenv("GOOGLE_API_KEY", "google-test-key")
+    monkeypatch.delenv("SPARKLE_FREE_FALLBACK_ON_ERROR", raising=False)
+    monkeypatch.setattr("src.core.roadmap.vision_judge.time.sleep", lambda _seconds: None)
+
+    def fake_post(url, headers=None, params=None, json=None, timeout=None):
+        if "openrouter.ai" in url:
+            return _Resp(status_code=429, text='{"error":{"message":"rate limit"}}')
+        assert "generativelanguage.googleapis.com" in url
+        return _Resp(
+            status_code=200,
+            body={"candidates": [{"content": {"parts": [{"text": "NO_ACTIONABLE_CLI_UX_ISSUES"}]}}]},
+        )
+
+    monkeypatch.setattr("src.core.roadmap.vision_judge.requests.post", fake_post)
+
+    result = call_vision_judge("judge this", ["data:image/png;base64,abc"], max_retries=1)
+    assert result == "NO_ACTIONABLE_CLI_UX_ISSUES"
