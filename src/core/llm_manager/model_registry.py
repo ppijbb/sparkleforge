@@ -9,7 +9,6 @@ provider clients.
 import logging
 import os
 import warnings
-
 from typing import Any, Dict, List, Optional
 
 import requests
@@ -25,7 +24,13 @@ try:
 except ImportError:
     ChatGoogleGenerativeAI = None  # type: ignore[assignment]
 
-from src.core.llm_manager.types import ModelConfig, TaskType
+from src.core.llm_manager.types import (
+    ModelConfig,
+    TaskType,
+    get_real_api_key,
+    has_real_api_key,
+    is_placeholder_api_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -73,28 +78,45 @@ def _parse_openrouter_json_response(response, context: str) -> dict:
 class ModelRegistryMixin:
     """Model catalog loading (per-provider) and client initialization."""
 
+    def _has_any_configured_key(self) -> bool:
+        return has_real_api_key(
+            "OPENROUTER_API_KEY",
+            "GROQ_API_KEY",
+            "GOOGLE_API_KEY",
+            "GEMINI_API_KEY",
+            "OPENAI_API_KEY",
+            "NVIDIA_API_KEY",
+            "CEREBRAS_API_KEY",
+        ) or not is_placeholder_api_key(getattr(self.llm_config, "api_key", ""))
+
     def _validate_provider_config(self):
         """Provider별 API 키 검증."""
-        # API 키가 없어도 경고만 출력 (폴백 메커니즘 사용)
-        if not os.getenv("OPENROUTER_API_KEY"):
-            logger.warning("OPENROUTER_API_KEY not found - OpenRouter models will be unavailable")
-        if not os.getenv("GROQ_API_KEY"):
-            logger.warning("GROQ_API_KEY not found - Groq models will be unavailable")
-        if not (os.getenv("GOOGLE_API_KEY") or self.llm_config.api_key):
-            logger.warning("GOOGLE_API_KEY not found - Gemini models will be unavailable")
-        if not os.getenv("OPENAI_API_KEY"):
-            logger.warning("OPENAI_API_KEY not found - GPT models will be unavailable")
-        if not os.getenv("NVIDIA_API_KEY"):
-            logger.warning("NVIDIA_API_KEY not found - NVIDIA NIM models will be unavailable")
-        if not os.getenv("CEREBRAS_API_KEY"):
-            logger.warning("CEREBRAS_API_KEY not found - Cerebras models will be unavailable")
+        if not self._has_any_configured_key():
+            logger.info(
+                "No provider API keys configured - using zero-key free LLM fallback provider"
+            )
+            return
+        if not has_real_api_key("OPENROUTER_API_KEY"):
+            logger.debug("OPENROUTER_API_KEY not found - OpenRouter models will be unavailable")
+        if not has_real_api_key("GROQ_API_KEY"):
+            logger.debug("GROQ_API_KEY not found - Groq models will be unavailable")
+        if not (
+            has_real_api_key("GOOGLE_API_KEY", "GEMINI_API_KEY")
+            or not is_placeholder_api_key(getattr(self.llm_config, "api_key", ""))
+        ):
+            logger.debug("GOOGLE_API_KEY not found - Gemini models will be unavailable")
+        if not has_real_api_key("OPENAI_API_KEY"):
+            logger.debug("OPENAI_API_KEY not found - GPT models will be unavailable")
+        if not has_real_api_key("NVIDIA_API_KEY"):
+            logger.debug("NVIDIA_API_KEY not found - NVIDIA NIM models will be unavailable")
+        if not has_real_api_key("CEREBRAS_API_KEY"):
+            logger.debug("CEREBRAS_API_KEY not found - Cerebras models will be unavailable")
 
 
     def _initialize_models(self):
         """모델 초기화."""
-        # 모델 로딩: 우선순위에 따라 로드 (다른 provider와 동일하게 API 키 존재 시에만 등록)
         # 1. OpenRouter 모델 (최우선)
-        if os.getenv("OPENROUTER_API_KEY"):
+        if has_real_api_key("OPENROUTER_API_KEY"):
             try:
                 self._load_openrouter_models()
                 logger.info("✅ OpenRouter models loaded")
@@ -104,7 +126,7 @@ class ModelRegistryMixin:
             logger.info("OpenRouter disabled - OPENROUTER_API_KEY not found")
 
         # 2. Groq 모델
-        if os.getenv("GROQ_API_KEY"):
+        if has_real_api_key("GROQ_API_KEY"):
             try:
                 self._load_groq_models()
                 logger.info("✅ Groq models loaded")
@@ -114,7 +136,7 @@ class ModelRegistryMixin:
             logger.info("Groq disabled - GROQ_API_KEY not found")
 
         # 3. Gemini 모델
-        if os.getenv("GOOGLE_API_KEY"):
+        if has_real_api_key("GOOGLE_API_KEY", "GEMINI_API_KEY"):
             try:
                 self._load_google_models()
                 logger.info("✅ Gemini models loaded")
@@ -124,7 +146,7 @@ class ModelRegistryMixin:
             logger.info("Gemini disabled - GOOGLE_API_KEY not found")
 
         # 4. GPT 모델
-        if os.getenv("OPENAI_API_KEY"):
+        if has_real_api_key("OPENAI_API_KEY"):
             try:
                 self._load_openai_models()
                 logger.info("✅ OpenAI/GPT models loaded")
@@ -134,7 +156,7 @@ class ModelRegistryMixin:
             logger.info("OpenAI/GPT disabled - OPENAI_API_KEY not found")
 
         # 5. NVIDIA NIM 모델
-        if os.getenv("NVIDIA_API_KEY"):
+        if has_real_api_key("NVIDIA_API_KEY"):
             try:
                 self._load_nvidia_models()
                 logger.info("✅ NVIDIA NIM models loaded")
@@ -144,7 +166,7 @@ class ModelRegistryMixin:
             logger.info("NVIDIA NIM disabled - NVIDIA_API_KEY not found")
 
         # 6. Cerebras 모델
-        if os.getenv("CEREBRAS_API_KEY"):
+        if has_real_api_key("CEREBRAS_API_KEY"):
             try:
                 self._load_cerebras_models()
                 logger.info("✅ Cerebras models loaded")
@@ -152,6 +174,46 @@ class ModelRegistryMixin:
                 logger.warning(f"Cerebras models not loaded: {e}")
         else:
             logger.info("Cerebras disabled - CEREBRAS_API_KEY not found")
+
+        # 7. Zero-key 무키 기본 provider (키 미설정 또는 명시적 활성화 시 자동 등록)
+        explicit_free = (os.getenv("LLM_PROVIDER") or "").strip().lower() == "free"
+        enable_free_fallback = os.getenv("SPARKLE_ENABLE_FREE_FALLBACK", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        if not self.models or explicit_free or enable_free_fallback:
+            self._load_free_models()
+            logger.info("Zero-key free fallback models loaded")
+
+    def _load_free_models(self):
+        """API 키 없이 동작하는 무료 OpenAI-호환 및 로컬 Ollama 폴백 모델 등록."""
+        all_capabilities = list(TaskType)
+        ollama_model = (os.getenv("SPARKLE_OLLAMA_MODEL") or "").strip()
+        if ollama_model:
+            self.models["free/ollama"] = ModelConfig(
+                name="free/ollama",
+                provider="free",
+                model_id=ollama_model,
+                temperature=0.1,
+                max_tokens=8192,
+                cost_per_token=0.0,
+                speed_rating=8.5,
+                quality_rating=8.0,
+                capabilities=list(all_capabilities),
+            )
+        free_model_id = (os.getenv("SPARKLE_FREE_MODEL") or "openai").strip() or "openai"
+        self.models["free/openai"] = ModelConfig(
+            name="free/openai",
+            provider="free",
+            model_id=free_model_id,
+            temperature=0.1,
+            max_tokens=8192,
+            cost_per_token=0.0,
+            speed_rating=8.5,
+            quality_rating=8.0,
+            capabilities=list(all_capabilities),
+        )
 
 
     def _load_google_models(self):
@@ -222,14 +284,10 @@ class ModelRegistryMixin:
 
     def _fetch_openrouter_models(self):
         """OpenRouter API에서 모델 목록을 가져옴."""
-        api_key = os.getenv("OPENROUTER_API_KEY")
-        if not api_key:
-            raise ValueError("OPENROUTER_API_KEY not found")
-
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
+        api_key = get_real_api_key("OPENROUTER_API_KEY")
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
 
         response = requests.get("https://openrouter.ai/api/v1/models", headers=headers, timeout=10)
 
@@ -293,7 +351,7 @@ class ModelRegistryMixin:
             provider="openrouter",
             model_id=model_id,
             temperature=0.1,
-            max_tokens=min(context_length, 2000),
+            max_tokens=min(context_length, 8192),
             cost_per_token=0.0,  # 무료 모델
             speed_rating=speed_rating,
             quality_rating=quality_rating,
@@ -382,9 +440,9 @@ class ModelRegistryMixin:
         # 2. 알려진 검증된 무료 OpenRouter 기본 모델 후보군 (fallback diversity)
         default_candidates = [
             "openrouter/free",
-            "qwen/qwen3-coder:free",
-            "deepseek/deepseek-r1:free",
-            "tencent/hy3:free",
+            "nvidia/nemotron-3-ultra-550b-a55b:free",
+            "nvidia/nemotron-3.5-lightning:free",
+            "baidu/ernie-5.5-flash-preview:free",
         ]
         for m_id in default_candidates:
             if m_id not in fallback_candidates:
@@ -723,17 +781,25 @@ class ModelRegistryMixin:
     def _initialize_clients(self):
         """모델 클라이언트 초기화."""
         try:
-            if genai is not None:
-                # llm_config.api_key tracks LLM_PROVIDER's key (e.g. NVIDIA_API_KEY when
-                # LLM_PROVIDER=nvidia), not necessarily Google's -- the Gemini SDK needs
-                # an actual Google key regardless of which provider is primary (#1517-class bug).
-                genai.configure(api_key=os.getenv("GOOGLE_API_KEY") or self.llm_config.api_key)
-            else:
+            google_key = get_real_api_key("GOOGLE_API_KEY") or get_real_api_key("GEMINI_API_KEY")
+            fallback_cfg_key = (
+                ""
+                if is_placeholder_api_key(getattr(self.llm_config, "api_key", ""))
+                else getattr(self.llm_config, "api_key", "")
+            )
+            effective_google_key = google_key or fallback_cfg_key
+            if genai is not None and effective_google_key:
+                genai.configure(api_key=effective_google_key)
+            elif genai is None and any(m.provider == "google" for m in self.models.values()):
                 logger.warning(
                     "google-generativeai library not installed. Install with: pip install google-generativeai"
                 )
 
             for model_name, model_config in self.models.items():
+                if model_config.provider == "free":
+                    logger.debug(f"Zero-key free model {model_name} configured for HTTP requests")
+                    continue
+
                 if model_config.provider == "google":
                     if genai is None:
                         continue
@@ -743,17 +809,17 @@ class ModelRegistryMixin:
                     # LangChain 클라이언트 (선택적)
                     # See SAFETY_SETTINGS_BLOCK_NONE above: safety_settings is intentionally
                     # not passed here, ChatGoogleGenerativeAI doesn't accept it directly.
-                    if ChatGoogleGenerativeAI is not None:
+                    if ChatGoogleGenerativeAI is not None and effective_google_key:
                         self.model_clients[f"{model_name}_langchain"] = ChatGoogleGenerativeAI(
                             model=model_config.model_id,
                             temperature=model_config.temperature,
                             max_tokens=model_config.max_tokens,
-                            google_api_key=self.llm_config.api_key,
+                            google_api_key=effective_google_key,
                         )
 
                 elif model_config.provider == "openrouter":
                     # OpenRouter 클라이언트는 HTTP 요청으로 직접 처리
-                    openrouter_api_key = os.getenv("OPENROUTER_API_KEY")
+                    openrouter_api_key = get_real_api_key("OPENROUTER_API_KEY")
                     if not openrouter_api_key:
                         raise ValueError(f"OpenRouter API key not found for {model_name}")
                     # OpenRouter는 HTTP 요청으로 직접 처리하므로 클라이언트 저장하지 않음
@@ -764,7 +830,7 @@ class ModelRegistryMixin:
                     try:
                         from groq import Groq
 
-                        groq_api_key = os.getenv("GROQ_API_KEY")
+                        groq_api_key = get_real_api_key("GROQ_API_KEY")
                         if not groq_api_key:
                             raise ValueError(f"GROQ_API_KEY not found for {model_name}")
                         self.model_clients[model_name] = Groq(api_key=groq_api_key)
@@ -779,7 +845,7 @@ class ModelRegistryMixin:
                     try:
                         from openai import OpenAI
 
-                        openai_api_key = os.getenv("OPENAI_API_KEY")
+                        openai_api_key = get_real_api_key("OPENAI_API_KEY")
                         if not openai_api_key:
                             raise ValueError(f"OPENAI_API_KEY not found for {model_name}")
                         self.model_clients[model_name] = OpenAI(api_key=openai_api_key)
@@ -796,7 +862,7 @@ class ModelRegistryMixin:
                     try:
                         from openai import OpenAI
 
-                        nvidia_api_key = os.getenv("NVIDIA_API_KEY")
+                        nvidia_api_key = get_real_api_key("NVIDIA_API_KEY")
                         if not nvidia_api_key:
                             raise ValueError(f"NVIDIA_API_KEY not found for {model_name}")
                         self.model_clients[model_name] = OpenAI(
@@ -818,7 +884,7 @@ class ModelRegistryMixin:
                     try:
                         from openai import OpenAI
 
-                        cerebras_api_key = os.getenv("CEREBRAS_API_KEY")
+                        cerebras_api_key = get_real_api_key("CEREBRAS_API_KEY")
                         if not cerebras_api_key:
                             raise ValueError(f"CEREBRAS_API_KEY not found for {model_name}")
                         self.model_clients[model_name] = OpenAI(

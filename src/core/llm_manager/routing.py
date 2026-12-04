@@ -8,7 +8,7 @@ import os
 import time
 from typing import List
 
-from src.core.llm_manager.types import TaskType
+from src.core.llm_manager.types import TaskType, has_real_api_key
 
 logger = logging.getLogger(__name__)
 
@@ -22,21 +22,29 @@ class RoutingMixin:
 
     @staticmethod
     def _build_provider_rotation_order() -> List[str]:
-        """API 키가 있는 provider로 로테이션 순서 구성 (설정 모델 provider 우선)."""
-        order = []
-        if os.getenv("NVIDIA_API_KEY"):
+        """API 키가 있는 provider로 로테이션 순서 구성 (키 미설정 시 무키 free 폴백)."""
+        order: List[str] = []
+        explicit_provider = (os.getenv("LLM_PROVIDER") or "").strip().lower()
+        if explicit_provider == "free":
+            order.append("free")
+        if has_real_api_key("NVIDIA_API_KEY"):
             order.append("nvidia")
-        if os.getenv("OPENROUTER_API_KEY"):
+        if has_real_api_key("OPENROUTER_API_KEY"):
             order.append("openrouter")
-        if os.getenv("GROQ_API_KEY"):
+        if has_real_api_key("GROQ_API_KEY"):
             order.append("groq")
-        if os.getenv("CEREBRAS_API_KEY"):
+        if has_real_api_key("CEREBRAS_API_KEY"):
             order.append("cerebras")
-        if os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY"):
+        if has_real_api_key("GOOGLE_API_KEY", "GEMINI_API_KEY"):
             order.append("google")
-        if os.getenv("OPENAI_API_KEY"):
+        if has_real_api_key("OPENAI_API_KEY"):
             order.append("openai")
-        return order or ["google"]
+        if (
+            os.getenv("SPARKLE_ENABLE_FREE_FALLBACK", "").strip().lower() in ("1", "true", "yes")
+            and "free" not in order
+        ):
+            order.append("free")
+        return order or ["free"]
 
 
     def _is_provider_rate_limited(self, provider: str) -> bool:
@@ -111,10 +119,15 @@ class RoutingMixin:
         suitable_models = [
             name for name, config in self.models.items() if task_type in config.capabilities
         ]
+        default_fallback = (
+            "gemini-flash-lite"
+            if "gemini-flash-lite" in self.models
+            else next(iter(self.models), "free/openai")
+        )
 
         if not suitable_models:
             # 기본 모델 사용
-            return "gemini-flash-lite"
+            return default_fallback
 
         # 사용 가능한 Provider 목록 가져오기
         available_providers = self._get_available_providers()
@@ -132,7 +145,7 @@ class RoutingMixin:
                 ]
                 if gemini_models:
                     return gemini_models[0]
-                return "gemini-flash-lite"
+                return suitable_models[0] if suitable_models else default_fallback
 
         # Provider 로테이션: 사용 횟수가 가장 적은 Provider 선택
         provider_usage = {
@@ -170,6 +183,6 @@ class RoutingMixin:
         if gemini_models:
             return gemini_models[0]
 
-        return "gemini-flash-lite"
+        return suitable_models[0] if suitable_models else default_fallback
 
 

@@ -3,8 +3,9 @@
 import os
 import shutil
 import tempfile
-import pytest
 from pathlib import Path
+
+import pytest
 
 
 @pytest.fixture
@@ -15,14 +16,19 @@ def project_root():
 
 @pytest.fixture(autouse=True)
 def isolate_storage_env(monkeypatch):
-    """Isolate storage env by redirecting MEMORI_STORAGE_PATH to a temp directory."""
+    """Isolate storage env so pytest never pollutes ~/.sparkleforge or shared memory."""
     temp_dir = tempfile.mkdtemp()
     monkeypatch.setenv("MEMORI_STORAGE_PATH", os.path.join(temp_dir, "memori"))
-    # Also reset the global shared memory instance before and after test
+    monkeypatch.setenv("SPARKLEFORGE_HISTORY_DB", os.path.join(temp_dir, "history.db"))
+    monkeypatch.setenv("SESSION_STORAGE_PATH", os.path.join(temp_dir, "sessions"))
+    monkeypatch.setenv("SPARKLEFORGE_BOARD_UI_STATE", os.path.join(temp_dir, "board_ui_state.json"))
+    import src.core.session_storage
     import src.core.shared_memory
     src.core.shared_memory._shared_memory = None
+    src.core.session_storage._session_storage = None
     yield temp_dir
     src.core.shared_memory._shared_memory = None
+    src.core.session_storage._session_storage = None
     shutil.rmtree(temp_dir, ignore_errors=True)
 
 

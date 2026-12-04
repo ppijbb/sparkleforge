@@ -1,13 +1,66 @@
-"""Decide whether a code-review finding warrants a new GitHub issue."""
+"""Decide whether a code-review finding warrants a single atomic GitHub issue."""
 
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
 from src.core.ci.config import ensure_config_loaded
 from src.core.ci.response_parsing import _parse_triage_response, _strip_fenced_response
+
+_MULTI_ITEM_PAREN_RE = re.compile(r"\s*\((?:[^(),]+,\s*){2,}[^()]+\)\s*$")
+
+
+def _normalize_atomic_triage_payload(data: dict) -> dict:
+    """Normalize triage output so umbrella 'Parent Issue' headers or laundry-list
+    parenthetical titles cannot slip through into multi-bug mega-issues.
+    """
+    if not data.get("should_create_issue"):
+        return data
+    title = str(data.get("title") or "").strip()
+    body = str(data.get("body") or "")
+
+    stripped_title = _MULTI_ITEM_PAREN_RE.sub("", title).strip()
+    if stripped_title and ":" in stripped_title:
+        title = stripped_title
+
+    body = re.sub(
+        r"(>\s*\*\*Issue Type\*\*:\s*)Parent Issue[^\n]*",
+        r"\1Atomic Bug Fix (Single Root Cause)",
+        body,
+        flags=re.IGNORECASE,
+    )
+    return {
+        "should_create_issue": True,
+        "title": title,
+        "body": body,
+    }
+
+
+def _build_triage_prompt(
+    combined_review: str, open_issues_section: str, current_date: str
+) -> str:
+    return f"""You are an architectural and correctness triage engineer for SparkleForge. Based on the review, generate a JSON object with 'should_create_issue', 'title', and 'body' keys.
+CRITICAL INSTRUCTION:
+1. DO NOT create an issue for stylistic changes, minor nitpicks, documentation wording, or uncertain/UNVERIFIED claims. Set should_create_issue to true ONLY if the review demonstrates a concrete correctness bug, security vulnerability, or broken workflow.
+2. STRICT ATOMICITY (ONE BUG PER ISSUE): NEVER create a "Parent Issue", epic, multi-phase roadmap, or umbrella issue bundling multiple bugs. If the review mentions several problems, pick ONLY THE SINGLE highest-impact, self-contained bug (one root cause targeting 1 to 3 concrete repository files named in backticks) that an automated coding agent can reproduce with one unit test and fix in one small pull request.
+3. DEDUPLICATION: The following issues are currently OPEN in this repository:
+{open_issues_section}
+If the single bug you would report is already covered by one of the open issues above, set should_create_issue to false.
+4. If should_create_issue is true, 'title' MUST be a concise lowercase Conventional Commit summary naming the single defect (e.g. 'fix(mcp): normalize relative path in filesystem executor'), under 90 characters, with NO comma-separated list of multiple bugs.
+5. The 'body' MUST start with this exact header:
+> **Date**: {current_date}
+> **Issue Type**: Atomic Bug Fix (Single Root Cause)
+> **Target Files**: [1-3 concrete repository file paths in backticks]
+> **Metrics & Justification**: [Concrete evidence of this single defect]
+
+Below the header, describe ONLY that single root cause, the exact file(s) to modify, and 2-3 checkable acceptance criteria.
+If should_create_issue is false, title and body must be empty strings.
+
+Review Content:
+{combined_review}"""
 
 
 async def issue_triage(
@@ -23,7 +76,9 @@ async def issue_triage(
     if cerebras_path and cerebras_path.exists():
         cerebras_review = cerebras_path.read_text(encoding="utf-8")
 
-    combined_review = f"OpenRouter Review:\n{openrouter_review}\n\nCerebras Review:\n{cerebras_review}"
+    combined_review = (
+        f"OpenRouter Review:\n{openrouter_review}\n\nCerebras Review:\n{cerebras_review}"
+    )
 
     open_issues_section = "None known."
     if open_issues_path and open_issues_path.exists():
@@ -36,38 +91,22 @@ async def issue_triage(
         except Exception:
             pass
 
-    from src.core.llm_manager import MultiModelOrchestrator, TaskType
     import datetime
+
+    from src.core.llm_manager import MultiModelOrchestrator, TaskType
 
     ensure_config_loaded()
     orchestrator = MultiModelOrchestrator()
     current_date = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    prompt = f"""You are an elite architectural and security reviewer for SparkleForge. Based on the review, generate a JSON object with 'should_create_issue', 'title', and 'body' keys.
-CRITICAL INSTRUCTION: DO NOT create an issue for stylistic changes, minor nitpicks, or uncertain hallucinations. Set should_create_issue to true ONLY if the review identifies a concrete correctness bug, security vulnerability, workflow failure, or critical architectural debt.
-DEDUPLICATION: The following issues are currently OPEN in this repository:
-{open_issues_section}
-If the finding you would report is already substantially covered by one of the open issues above (even if it would be worded differently), set should_create_issue to false — do not file a near-duplicate.
-If should_create_issue is true, the title MUST use the repository's plain Conventional Commit prefix style (e.g. 'fix: ...', 'feat: ...').
-The 'body' MUST be a Markdown string that explicitly includes the following structured header at the very top:
-> **Date**: {current_date}
-> **Issue Type**: [Classify as Parent Issue or Sub-issue (Anvil Phase A)]
-> **Related Milestone**: [Mention if related to a known milestone like #13 Anvil, otherwise N/A]
-> **Metrics & Justification**: [Provide a concrete, logical proof or metric of why this code must be changed. Do not use simple judgments.]
-
-Below the header, provide a highly specific explanation of what is wrong and an actionable plan to fix it.
-If should_create_issue is false, title and body must be empty strings.
-
-Review Content:
-{combined_review}"""
-
-    system_message = "You are an elite triage agent. Return only a JSON object."
+    prompt = _build_triage_prompt(combined_review, open_issues_section, current_date)
+    system_message = "You are a precision bug triage agent. Return only a JSON object."
 
     result = await orchestrator.execute_with_model(
         prompt=prompt,
         task_type=TaskType.ANALYSIS,
         system_message=system_message,
-        use_cascade=False
+        use_cascade=False,
     )
 
     try:
@@ -79,11 +118,12 @@ Review Content:
             and not raw_clean.startswith("{")
         ):
             print("Triage response was not actionable JSON; defaulting to no issue.")
+        data = _normalize_atomic_triage_payload(data)
         Path("triage_result.json").write_text(
             json.dumps(data, ensure_ascii=False),
             encoding="utf-8",
         )
-        print("✅ Triage completed and saved to triage_result.json")
+        print("Triage completed and saved to triage_result.json")
         return 0
     except Exception as e:
         print(f"Error: Unexpected error during triage: {e}", file=sys.stderr)
