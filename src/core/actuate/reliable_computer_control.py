@@ -138,4 +138,3 @@ class ComputerControlOrchestrator:
             self.backend.move_mouse(x, y)
             return self.backend.click_mouse("left")
         return self.execute_action("mouse", "click", _act, None, f"Click at ({x}, {y})")
-diff --git a/tests/test_reliable_computer_control.py b/tests/test_reliable_computer_control.py
