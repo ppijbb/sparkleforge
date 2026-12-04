@@ -508,7 +508,9 @@ async def _execute_job(
                 _record_history=False,
             )
         else:
-            result = await run(topic)
+            result = await run(
+                topic, session_id=session_id, _record_history=False
+            )
 
         if isinstance(result, dict) and result.get("success") is False and result.get("error"):
             raise RuntimeError(str(result.get("error")))
