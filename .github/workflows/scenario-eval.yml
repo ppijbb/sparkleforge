@@ -46,10 +46,12 @@ jobs:
       - name: Run acceptance scenarios and compare against recorded history
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          GOOGLE_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY || secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
+          SPARKLE_FREE_FALLBACK_ON_ERROR: '1'
+          SPARKLE_ENABLE_FREE_FALLBACK: '1'
         run: |
           set -e
           timeout 25m uv run python tests/benchmark/run_scenarios.py \

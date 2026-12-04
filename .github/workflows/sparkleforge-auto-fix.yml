@@ -309,7 +309,10 @@ jobs:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           SPARKLE_LLM_PRIMARY: ${{ vars.SPARKLE_LLM_PRIMARY || 'google' }}
-          SPARKLE_LLM_MODEL_PATH: ${{ vars.SPARKLE_LLM_MODEL_PATH || 'deepseek/deepseek-v4-flash-0731:free' }}
+          SPARKLE_LLM_MODEL_PATH: ${{ vars.SPARKLE_LLM_MODEL_PATH || 'google/gemini-3.1-flash-lite-preview' }}
+          LLM_MAX_TOKENS: ${{ vars.LLM_MAX_TOKENS || '16384' }}
+          SPARKLE_FREE_FALLBACK_ON_ERROR: '1'
+          SPARKLE_ENABLE_FREE_FALLBACK: '1'
           # Optional: when set, the repair loop's per-attempt/per-backend history
           # is persisted to Supabase (see src/utils/sparkleforge_history.py).
           # Absent secrets leave this entirely inert -- no behavior change.
@@ -449,35 +452,39 @@ jobs:
             ''|*[!0-9]*) WAIT_SECONDS=900 ;;
           esac
 
-          echo "Waiting up to ${WAIT_SECONDS}s for PR #${{ steps.pr.outputs.pr_number }} checks."
+          echo "Waiting up to ${WAIT_SECONDS}s for blocking PR #${{ steps.pr.outputs.pr_number }} checks."
           DEADLINE=$((SECONDS + WAIT_SECONDS))
+          SAW_BLOCKING="false"
           while [ "$SECONDS" -lt "$DEADLINE" ]; do
-            set +e
-            gh pr checks "${{ steps.pr.outputs.pr_number }}" \
+            ROLLUP_JSON=$(gh pr view "${{ steps.pr.outputs.pr_number }}" \
               --repo "${{ github.repository }}" \
-              --watch \
-              --interval 15 \
-              --fail-fast
-            RC=$?
-            set -e
+              --json statusCheckRollup)
+            STATUS_LINE=$(ROLLUP_JSON="$ROLLUP_JSON" uv run python -c 'import json, os; from src.core.ci.mergeability_gate import evaluate_blocking_checks; s, d = evaluate_blocking_checks(json.loads(os.environ["ROLLUP_JSON"]).get("statusCheckRollup") or []); print(s + "|" + "; ".join(d[:8]))')
+            CHECK_STATE="${STATUS_LINE%%|*}"
+            CHECK_DETAILS="${STATUS_LINE#*|}"
 
-            if [ "$RC" -eq 0 ]; then
+            if [ "$CHECK_STATE" = "passed" ]; then
+              echo "All blocking checks passed: $CHECK_DETAILS"
               exit 0
             fi
-
-            CHECK_COUNT=$(gh pr view "${{ steps.pr.outputs.pr_number }}" \
-              --repo "${{ github.repository }}" \
-              --json statusCheckRollup \
-              --jq '.statusCheckRollup | length')
-            if [ "$CHECK_COUNT" != "0" ]; then
-              exit "$RC"
+            if [ "$CHECK_STATE" = "failed" ]; then
+              echo "::error::Blocking PR check(s) failed: $CHECK_DETAILS"
+              exit 1
             fi
-
-            echo "No checks reported yet for PR #${{ steps.pr.outputs.pr_number }}; waiting for GitHub to attach checks."
+            if [ "$CHECK_STATE" = "pending" ]; then
+              SAW_BLOCKING="true"
+              echo "Blocking checks still running: $CHECK_DETAILS"
+            else
+              echo "No blocking checks reported yet for PR #${{ steps.pr.outputs.pr_number }}; waiting for GitHub to attach checks."
+            fi
             sleep 15
           done
 
-          echo "::error::Timed out waiting for checks to appear on PR #${{ steps.pr.outputs.pr_number }}."
+          if [ "$SAW_BLOCKING" = "true" ]; then
+            echo "::error::Timed out waiting for blocking checks to finish on PR #${{ steps.pr.outputs.pr_number }}."
+          else
+            echo "::error::Timed out waiting for checks to appear on PR #${{ steps.pr.outputs.pr_number }}."
+          fi
           exit 1
 
       - name: Skip merge for non-substantial fix
@@ -504,12 +511,32 @@ jobs:
               ;;
           esac
 
+          MERGE_STATE=$(gh pr view "${{ steps.pr.outputs.pr_number }}" \
+            --repo "${{ github.repository }}" \
+            --json mergeStateStatus \
+            --jq '.mergeStateStatus')
+          if [ "$MERGE_STATE" = "BEHIND" ]; then
+            echo "PR #${{ steps.pr.outputs.pr_number }} is BEHIND base branch; updating branch first."
+            gh pr update-branch "${{ steps.pr.outputs.pr_number }}" \
+              --repo "${{ github.repository }}" || true
+            sleep 15
+          fi
+
           gh pr merge "${{ steps.pr.outputs.pr_number }}" \
             --repo "${{ github.repository }}" \
             --"$AUTO_FIX_MERGE_METHOD" \
             --subject "$(echo "${{ steps.context.outputs.pr_title }}" | sed 's/"/\\"/g')" \
             --body "${{ steps.pr.outputs.closes_line }}" \
             --delete-branch || true
+
+          FINAL_PR_STATE=$(gh pr view "${{ steps.pr.outputs.pr_number }}" \
+            --repo "${{ github.repository }}" \
+            --json state \
+            --jq '.state')
+          if [ "$FINAL_PR_STATE" != "MERGED" ]; then
+            echo "::warning::PR #${{ steps.pr.outputs.pr_number }} is still $FINAL_PR_STATE (likely waiting on branch sync or review); leaving PR and issue #${{ steps.context.outputs.issue_number }} open for assistant auto-merge."
+            exit 0
+          fi
 
           gh issue edit "${{ steps.context.outputs.issue_number }}" \
             --repo "${{ github.repository }}" \

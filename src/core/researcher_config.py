@@ -11,6 +11,7 @@ import os
 from dataclasses import dataclass, field
 from enum import Enum
 
+
 def get_default_session_quota():
     """환경변수 기반 기본 쿼터 반환 (SessionQuota.from_env 위임)."""
     from src.core.session_control import SessionQuota
@@ -85,12 +86,12 @@ class LLMConfig(BaseModel):
     @field_validator("openrouter_api_key")
     @classmethod
     def validate_openrouter_api_key(cls, v):
-        # 무료 모델 사용시 API 키 불필요
-        if not v or v.strip() == "":
-            return ""  # 빈 문자열 허용 (무료 모델)
-        if not v.startswith("sk-or-"):
-            raise ValueError("OPENROUTER_API_KEY must start with 'sk-or-'")
-        return v
+        from src.core.llm_manager.types import is_placeholder_api_key
+
+        # 무료 모델 또는 플레이스홀더 키 설정 시 빈 문자열로 정규화
+        if is_placeholder_api_key(v):
+            return ""
+        return v.strip()
 
     @field_validator("primary_model")
     @classmethod
@@ -1142,6 +1143,8 @@ def load_config_from_env() -> ResearcherSystemConfig:
     if not _llm_provider or (isinstance(_llm_provider, str) and not _llm_provider.strip()):
         _llm_provider = "sparkle_llm"
 
+    from src.core.llm_manager.types import get_real_api_key
+
     # Provider별 실제로 필요한 API 키만 필수로 요구하고,
     # 무관한 키는 optional로 처리한다 (Issue #470).
     _provider_api_key_env = {
@@ -1154,7 +1157,7 @@ def load_config_from_env() -> ResearcherSystemConfig:
     _provider_api_key_env_name = _provider_api_key_env.get(_llm_provider, "GOOGLE_API_KEY")
 
     def _provider_api_key() -> str:
-        return os.getenv(_provider_api_key_env_name) or os.getenv("GOOGLE_API_KEY") or ""
+        return get_real_api_key(_provider_api_key_env_name) or get_real_api_key("GOOGLE_API_KEY")
 
     if _llm_provider == "sparkle_llm":
         llm_config = LLMConfig(
@@ -1162,20 +1165,24 @@ def load_config_from_env() -> ResearcherSystemConfig:
             primary_model="sparkle_llm",
             temperature=get_optional_env("LLM_TEMPERATURE", 0.2, float),
             max_tokens=get_optional_env("LLM_MAX_TOKENS", 8192, int),
-            api_key=os.getenv("GOOGLE_API_KEY") or "",
+            api_key=get_real_api_key("GOOGLE_API_KEY"),
             planning_model="sparkle_llm",
             reasoning_model="sparkle_llm",
             verification_model="sparkle_llm",
             generation_model="sparkle_llm",
             compression_model="sparkle_llm",
-            openrouter_api_key=os.getenv("OPENROUTER_API_KEY") or "",
+            openrouter_api_key=get_real_api_key("OPENROUTER_API_KEY"),
             budget_limit=get_optional_env("BUDGET_LIMIT", 10.0, float),
             enable_cost_optimization=get_optional_env("ENABLE_COST_OPTIMIZATION", True, bool),
             # None이면 sparkle_llm_agent.DEFAULT_MODEL이 단일 소스로 적용됨
             sparkle_llm_model_path=get_optional_env("SPARKLE_LLM_MODEL_PATH"),
         )
     else:
-        _primary_model = get_required_env("LLM_MODEL")
+        _primary_model = (
+            get_optional_env("LLM_MODEL", "free/openai")
+            if _llm_provider == "free"
+            else get_required_env("LLM_MODEL")
+        )
         llm_config = LLMConfig(
             provider=_llm_provider,
             primary_model=_primary_model,
@@ -1187,7 +1194,7 @@ def load_config_from_env() -> ResearcherSystemConfig:
             verification_model=get_optional_env("VERIFICATION_MODEL", _primary_model),
             generation_model=get_optional_env("GENERATION_MODEL", _primary_model),
             compression_model=get_optional_env("COMPRESSION_MODEL", _primary_model),
-            openrouter_api_key=os.getenv("OPENROUTER_API_KEY") or "",
+            openrouter_api_key=get_real_api_key("OPENROUTER_API_KEY"),
             budget_limit=get_optional_env("BUDGET_LIMIT", 10.0, float),
             enable_cost_optimization=get_optional_env("ENABLE_COST_OPTIMIZATION", True, bool),
         )

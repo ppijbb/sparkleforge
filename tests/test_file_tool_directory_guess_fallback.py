@@ -35,3 +35,34 @@ async def test_read_file_still_fails_when_nothing_matches(tmp_path, monkeypatch)
 
     assert not result.success
     assert "not found" in result.error.lower()
+
+
+@pytest.mark.asyncio
+async def test_filesystem_allows_tmp_scenario_workspaces_and_creates_parent_dirs(tmp_path):
+    # Do NOT chdir into tmp_path -- simulates scenario runner spawning from repo root
+    # while operating on a /tmp/sparkleforge_scenario_* directory (#2074).
+    nested_report = tmp_path / "reports" / "cleanup_summary.md"
+    junk_file = tmp_path / "junk" / "cache.tmp"
+    junk_file.parent.mkdir(parents=True, exist_ok=True)
+    junk_file.write_text("stale")
+
+    list_res = await _execute_file_tool(
+        "filesystem", {"operation": "ls", "path": str(tmp_path), "recursive": True}
+    )
+    assert list_res.success is True
+    assert any(item["name"] == "cache.tmp" for item in list_res.data["files"])
+
+    del_res = await _execute_file_tool("filesystem", {"operation": "rm", "path": str(junk_file)})
+    assert del_res.success is True
+    assert not junk_file.exists()
+
+    write_res = await _execute_file_tool(
+        "filesystem",
+        {"path": str(nested_report), "content": "# Cleanup Report\nRemoved 1 junk file.\n"},
+    )
+    assert write_res.success is True
+    assert nested_report.read_text(encoding="utf-8").startswith("# Cleanup Report")
+
+    blocked_res = await _execute_file_tool("filesystem", {"operation": "read", "path": "/etc/shadow"})
+    assert blocked_res.success is False
+    assert "unsafe" in blocked_res.error.lower()
