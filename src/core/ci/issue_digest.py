@@ -144,7 +144,15 @@ def fetch_open_issues(repo: str, limit: int = 200) -> list[dict[str, Any]]:
 
 
 def _ensure_stale_label(repo: str) -> None:
-    pass
+    try:
+        subprocess.run(
+            ["gh", "label", "create", STALE_LABEL, "--repo", repo, "--description", "Marked stale by Nightwelding issue digest", "--color", "ededed"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except Exception:
+        pass
 
 def apply_digest(repo: str, digest: DigestResult) -> None:
     """Best-effort side effects: comment each recurring group's issues with
@@ -159,4 +167,26 @@ def apply_digest(repo: str, digest: DigestResult) -> None:
             siblings = [n for n in numbers if n != issue["number"]]
             if not siblings:
                 continue
-            pass
+            sibling_links = ", ".join(f"#{n}" for n in siblings)
+            body = f"🤖 This issue appears to be part of a recurring root cause group with the following related open issues: {sibling_links}."
+            try:
+                subprocess.run(
+                    ["gh", "issue", "comment", str(issue["number"]), "--repo", repo, "--body", body],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+            except Exception:
+                pass
+    if digest.stale_issues:
+        _ensure_stale_label(repo)
+        for issue in digest.stale_issues:
+            try:
+                subprocess.run(
+                    ["gh", "issue", "edit", str(issue["number"]), "--repo", repo, "--add-label", STALE_LABEL],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+            except Exception:
+                pass
