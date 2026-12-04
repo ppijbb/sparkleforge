@@ -254,6 +254,8 @@ class ActionJournal:
         t0 = time.time()
         with self._lock_data:
             self._cow_workspace_active = False
+            if tx_id in self._cow_scratch_dirs:
+                self._cow_scratch_dirs.remove(tx_id)
         elapsed_ms = (time.time() - t0) * 1000
         logger.info("ActionJournal: Rolled back CoW workspace transaction layer %s in %.2fms", tx_id, elapsed_ms)
         return True
