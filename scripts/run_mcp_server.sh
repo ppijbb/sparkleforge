@@ -7,9 +7,14 @@ REPO_ROOT="${SPARKLEFORGE_HOME:-${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-$(cd "${SCR
 if [ -f "${REPO_ROOT}/.env" ]; then
   # Export only necessary env vars explicitly to avoid leaking all secrets via set -a
   export OPENROUTER_API_KEY ANTHROPIC_API_KEY GITHUB_TOKEN GOOGLE_API_KEY GEMINI_API_KEY NVIDIA_API_KEY SPARKLE_LLM_API_KEY
-  set -o allexport
-  . "${REPO_ROOT}/.env" >/dev/null 2>&1 || true
-  set +o allexport
+  while IFS='=' read -r key val; do
+    [[ -z "$key" || "$key" =~ ^[[:space:]]*# ]] && continue
+    key="$(echo "$key" | xargs)"
+    val="$(echo "$val" | xargs)"
+    if [[ "$key" =~ ^(OPENROUTER_API_KEY|ANTHROPIC_API_KEY|GITHUB_TOKEN|GOOGLE_API_KEY|GEMINI_API_KEY|NVIDIA_API_KEY|SPARKLE_LLM_API_KEY)$ ]]; then
+      export "$key"="$val"
+    fi
+  done < "${REPO_ROOT}/.env"
 fi
 
 export PYTHONPATH="${REPO_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
@@ -44,5 +49,5 @@ if [ -f "${REPO_ROOT}/pyproject.toml" ] && command -v uv >/dev/null 2>&1; then
   fi
 fi
 
-echo "Error: could not find a Python interpreter with 'mcp' installed for SparkleForge MCP server." >&2
+echo "Error: could not find a Python interpreter with 'fastmcp' installed for SparkleForge MCP server." >&2
 exit 1
