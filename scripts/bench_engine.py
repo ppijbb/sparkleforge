@@ -239,6 +239,18 @@ async def run_once(n: int, mode: str, calls: int, args, guard: NetworkGuard) -> 
     }
 
 
+def aggregate_release_metrics(entries: list[dict]) -> dict:
+    valid = [e for e in entries if e.get("strict_score") is not None]
+    total_attempts = sum(e.get("total_attempts", 0) for e in valid)
+    weighted_score_sum = sum((e.get("strict_score", 0.0) or 0.0) * e.get("total_attempts", 0) for e in valid)
+    avg_strict_score = weighted_score_sum / total_attempts if total_attempts > 0 else 0.0
+    return {
+        "valid_entries": len(valid),
+        "total_attempts": total_attempts,
+        "avg_strict_score": avg_strict_score,
+    }
+
+
 async def main_async(args) -> list[dict]:
     results = []
     with NetworkGuard() as guard:
