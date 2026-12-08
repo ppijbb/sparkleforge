@@ -2,12 +2,18 @@
 """Report management commands for SparkleForge CLI."""
 
 import logging
-from typing import List
 from pathlib import Path
-from rich.table import Table
+from typing import List
+
 from rich.panel import Panel
+from rich.table import Table
 
 logger = logging.getLogger(__name__)
+
+
+def _fmt_score(value, suffix: str = " / 100") -> str:
+    """Format a strict score; ``None`` means nothing was measured (not a perfect 100)."""
+    return "N/A" if value is None else f"{value:.1f}{suffix}"
 
 
 async def report_command(cli, args: List[str]):
@@ -26,8 +32,8 @@ async def report_command(cli, args: List[str]):
             with cli.console.status("[bold cyan]Analyzing logs and generating critique...", spinner="dots"):
                 res = await generate_daily_report(Path.cwd())
                 
-            cli.console.print(f"[green]✅ Report successfully generated![/green]")
-            cli.console.print(f"[bold]Strict Score:[/bold] [yellow]{res.get('strict_score', 0.0):.1f} / 100[/yellow]")
+            cli.console.print("[green]✅ Report successfully generated![/green]")
+            cli.console.print(f"[bold]Strict Score:[/bold] [yellow]{_fmt_score(res.get('strict_score'))}[/yellow]")
             cli.console.print(f"[bold]Total Attempts:[/bold] {res['metrics']['total_attempts']}")
             cli.console.print(f"[bold]Success Rate:[/bold] {res['metrics']['success_rate']:.1f}%")
         except Exception as e:
@@ -58,7 +64,7 @@ async def report_command(cli, args: List[str]):
             for entry in sorted(history, key=lambda x: x.get("date", ""), reverse=True):
                 table.add_row(
                     entry.get("date", "N/A"),
-                    f"{entry.get('strict_score', 0.0):.1f}",
+                    _fmt_score(entry.get("strict_score"), suffix=""),
                     str(entry.get("total_attempts", 0)),
                     f"{entry.get('success_rate', 0.0):.1f}%",
                     str(entry.get("total_marks", 0))
@@ -72,6 +78,7 @@ async def report_command(cli, args: List[str]):
         cli.console.print("[cyan]📦 Aggregating Release Metrics...[/cyan]")
         try:
             import json
+
             from src.core.monitoring.report_generator import aggregate_release_metrics
 
             history_file = Path.cwd() / "results" / "agent_reports" / "history.json"
