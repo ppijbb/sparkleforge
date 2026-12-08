@@ -274,6 +274,10 @@ async def _call_judge(rubric: str, transcript: str, context: str) -> GradeResult
     reason = content.strip()[:300] or "judge returned no content"
     for line in content.splitlines():
         if "SCORE=" in line:
+            if not content.strip():
+                score, fallback_reason = _rule_based_judge(rubric, transcript, context)
+                return score, f"{INCONCLUSIVE_MARKER}{fallback_reason} (judge returned no content)"
+
             try:
                 raw = line.split("SCORE=", 1)[1].strip().split()[0]
                 score = max(0.0, min(1.0, float(raw)))
@@ -281,6 +285,10 @@ async def _call_judge(rubric: str, transcript: str, context: str) -> GradeResult
                 pass
             if "REASON=" in line:
                 reason = line.split("REASON=", 1)[1].strip()[:300]
+    if not content.strip():
+        score, fallback_reason = _rule_based_judge(rubric, transcript, context)
+        return score, f"{INCONCLUSIVE_MARKER}{fallback_reason} (judge returned no content)"
+
     return score, reason
 
 

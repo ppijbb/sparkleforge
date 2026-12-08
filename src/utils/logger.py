@@ -220,7 +220,7 @@ def setup_logger(
         console_formatter = ColoredFormatter(
             file_format, datefmt="%Y-%m-%d %H:%M:%S", use_colors=use_colors
         )
-        console_handler = logging.StreamHandler(sys.stdout)
+        console_handler = logging.StreamHandler(sys.stderr)
         console_handler.setLevel(level)
         console_handler.setFormatter(console_formatter)
         logger.addHandler(console_handler)
@@ -679,7 +679,7 @@ def setup_enhanced_logger(
 
     # 콘솔 핸들러
     if console_output:
-        console_handler = logging.StreamHandler(sys.stdout)
+        console_handler = logging.StreamHandler(sys.stderr)
         console_handler.setLevel(logger.level)
         console_handler.setFormatter(console_formatter)
         logger.addHandler(console_handler)
