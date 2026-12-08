@@ -1,3 +1,28 @@
+from __future__ import annotations
+
+from typing import Any
+
+
+def calculate_cost_per_resolved_task(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute aggregated token usage, total estimated cost, and cost per resolved task."""
+    total_tasks = len(runs)
+    resolved_tasks = sum(1 for r in runs if r.get("resolved"))
+    total_input_tokens = sum(r.get("input_tokens", 0) for r in runs)
+    total_output_tokens = sum(r.get("output_tokens", 0) for r in runs)
+    total_cost_usd = sum(r.get("estimated_cost_usd", 0.0) for r in runs)
+    
+    cost_per_solve = (total_cost_usd / resolved_tasks) if resolved_tasks > 0 else 0.0
+    resolve_rate = (resolved_tasks / total_tasks * 100.0) if total_tasks > 0 else 0.0
+    
+    return {
+        "total_tasks": total_tasks,
+        "resolved_tasks": resolved_tasks,
+        "resolve_rate_percent": resolve_rate,
+        "input_tokens": total_input_tokens,
+        "output_tokens": total_output_tokens,
+        "estimated_cost_usd": total_cost_usd,
+        "cost_per_resolved_task_usd": cost_per_solve,
+    }
 """
 SparkleForge Benchmark Metrics Collection and Analysis
 
