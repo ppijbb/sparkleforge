@@ -20,6 +20,7 @@ from pathlib import Path
 
 from src.core.nightwelding.github_adapter import find_open_pr
 
+
 _BOT_NAME = "sparkleforge-bot"
 _BOT_EMAIL = "actions@github.com"
 
@@ -68,18 +69,11 @@ def commit_push_and_open_pr(
 
     pr_url = find_open_pr(repo, branch, base_branch)
     if not pr_url:
-        cmd = [
-            "gh", "pr", "create",
-            "--repo", repo,
-            "--base", base_branch,
-            "--head", branch,
-            "--title", pr_title,
-            "--body", pr_body,
-        ]
-        if labels:
-            cmd.extend(["--label", ",".join(labels)])
-        proc = _run(cmd, cwd=repo_root)
-        lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
-        pr_url = lines[-1] if lines else None
+        from src.core.nightwelding.adapter import get_vcs_adapter
+        adapter = get_vcs_adapter(repo_root)
+        try:
+            pr_url = adapter.publish_draft_change(repo_root, base_branch, branch, pr_title, pr_body, 0)
+        except Exception:
+            pr_url = None
 
     return PublishResult(committed=True, pushed=True, pr_url=pr_url)

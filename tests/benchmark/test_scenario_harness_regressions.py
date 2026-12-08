@@ -11,7 +11,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
 from tests.benchmark import run_scenarios
-from tests.benchmark.scenario_fixtures import build_env, scheduled_summary
+from tests.benchmark.scenario_fixtures import build_env, scheduled_summary, scenario_grading
 
 
 def test_require_openrouter_api_key_fails_closed_when_missing(monkeypatch, capsys):
@@ -227,3 +227,18 @@ def test_compare_to_history_does_not_block_merge_when_no_regression(tmp_path):
     assert exit_code == 0
     assert current_report["stagnation_detected"] is True
 
+
+
+@pytest.mark.asyncio
+async def test_judge_score_inconclusive_on_empty_content(monkeypatch):
+    class FakeOrchestrator:
+        async def execute_with_model(self, *args, **kwargs):
+            return SimpleNamespace(content="")
+
+    monkeypatch.setattr("src.core.llm_manager.MultiModelOrchestrator", FakeOrchestrator)
+
+    score, reason = await scenario_grading.judge_score("some rubric", "some transcript")
+
+    assert reason.startswith(scenario_grading.INCONCLUSIVE_MARKER)
+    assert "judge returned no content" in reason
+    assert score >= 0.0

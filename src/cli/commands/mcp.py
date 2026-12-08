@@ -99,16 +99,16 @@ async def mcp_list_command(cli, args: List[str]):
             cli.console.print("\nAvailable CLI Agents:")
             for agent_name, st in status_dict.items():
                 is_available = st.get("available")
-                if cli.console.color_system is not None:
-                    ready_str = "[green][OK] Ready[/green]" if is_available else "[dim]not configured[/dim]"
-                    cli.console.print(f"  - {agent_name}: {ready_str}")
-                else:
+                if cli.console.color_system is None:
                     status_text = "Ready" if is_available else "not configured"
                     cli.console.print(
                         f"  - {agent_name}: [{status_text}]",
                         style="none",
                         highlight=False,
                     )
+                else:
+                    ready_str = "[green][OK] Ready[/green]" if is_available else "[dim]not configured[/dim]"
+                    cli.console.print(f"  - {agent_name}: {ready_str}")
         elif not status_dict and verbose:
             logger.debug("CLI agents not enabled or failed to initialize")
     except Exception:
@@ -119,12 +119,15 @@ async def mcp_list_command(cli, args: List[str]):
     table.add_column("Status")
 
     for name in sorted(configured | connected):
-        status = "[green]connected[/green]" if name in connected else "[dim]registered[/dim]"
+        if cli.console.color_system is None:
+            status = "connected" if name in connected else "registered"
+        else:
+            status = "[green]connected[/green]" if name in connected else "[dim]registered[/dim]"
         table.add_row(name, status)
 
-    if cli.console.color_system is not None:
-        cli.console.print(table)
-    else:
+    if cli.console.color_system is None:
         from rich.plain import PlainTextRenderer
         # Print without rich color tags when color_system is disabled / non-TTY
         cli.console.print(table, soft_wrap=True)
+    else:
+        cli.console.print(table)
