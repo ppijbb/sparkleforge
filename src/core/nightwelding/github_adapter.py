@@ -219,6 +219,33 @@ class GitHubAdapter(BaseNightweldingAdapter):
         silently mutating the issues it's reporting on."""
         comment_on_issue(self._get_repo(), issue_number, render_digest_markdown(digest, top_n=top_n))
 
+    def close_issue(self, issue_ref: int | str, comment: str | None = None) -> None:
+        repo = self._get_repo()
+        if comment:
+            comment_on_issue(repo, int(issue_ref), comment)
+        subprocess.run(["gh", "issue", "close", str(issue_ref), "--repo", repo], check=False)
+
+    def list_open_issues(self, limit: int = 200) -> List[dict[str, Any]]:
+        repo = self._get_repo()
+        proc = _run(["gh", "issue", "list", "--repo", repo, "--state", "open", "--limit", str(limit), "--json", "number,title,labels,updatedAt,url"], check=False)
+        if proc.returncode != 0:
+            return []
+        return json.loads(proc.stdout or "[]")
+
+    def list_open_changes(self, limit: int = 100) -> List[dict[str, Any]]:
+        repo = self._get_repo()
+        proc = _run(["gh", "pr", "list", "--repo", repo, "--state", "open", "--limit", str(limit), "--json", "number,title,headRefName,url"], check=False)
+        if proc.returncode != 0:
+            return []
+        return json.loads(proc.stdout or "[]")
+
+    def close_change(self, change_ref: int | str) -> None:
+        repo = self._get_repo()
+        subprocess.run(["gh", "pr", "close", str(change_ref), "--repo", repo], check=False)
+
+    def merge_change(self, change_ref: int | str) -> None:
+        repo = self._get_repo()
+        subprocess.run(["gh", "pr", "merge", str(change_ref), "--repo", repo, "--merge"], check=False)
 
 def _run(cmd: List[str], cwd: Path | None = None, check: bool = True) -> subprocess.CompletedProcess:
     proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=False)

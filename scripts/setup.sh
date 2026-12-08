@@ -204,24 +204,24 @@ setup_configuration() {
 # Copy this file to .env and configure your API keys
 
 # OpenAI Configuration
-OPENAI_API_KEY=your_openai_api_key_here
-OPENAI_ORG_ID=your_openai_org_id_here
+OPENAI_API_KEY="your_openai_api_key_here"
+OPENAI_ORG_ID="your_openai_org_id_here"
 
 # Anthropic Configuration
-ANTHROPIC_API_KEY=your_anthropic_api_key_here
+ANTHROPIC_API_KEY="your_anthropic_api_key_here"
 
 # Google Configuration
-GOOGLE_API_KEY=your_google_api_key_here
-GOOGLE_PROJECT_ID=your_google_project_id_here
+GOOGLE_API_KEY="your_google_api_key_here"
+GOOGLE_PROJECT_ID="your_google_project_id_here"
 
 # News API Configuration
-NEWSAPI_KEY=your_newsapi_key_here
+NEWSAPI_KEY="your_newsapi_key_here"
 
 # Tavily Configuration
-TAVILY_API_KEY=your_tavily_api_key_here
+TAVILY_API_KEY="your_tavily_api_key_here"
 
 # Perplexity Configuration
-PERPLEXITY_API_KEY=your_perplexity_api_key_here
+PERPLEXITY_API_KEY="your_perplexity_api_key_here"
 
 # Application Configuration
 NODE_ENV=production
