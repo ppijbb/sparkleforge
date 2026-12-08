@@ -1,13 +1,19 @@
-import pytest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
-from datetime import datetime
 
-from src.core.monitoring.report_generator import aggregate_release_metrics, generate_daily_report, get_recent_changes
-from src.core.nightwelding.models import NightweldingItem, NightweldingStatus, MakerMark
+import pytest
+
+from src.core.monitoring.report_generator import (
+    aggregate_release_metrics,
+    generate_daily_report,
+    get_recent_changes,
+)
+from src.core.nightwelding.models import MakerMark, NightweldingItem, NightweldingStatus
 
 
 @pytest.mark.asyncio
+@patch("src.core.monitoring.report_generator.collect_github_metrics", return_value=None)
 @patch("src.core.monitoring.report_generator.NightweldingQueue")
 @patch("src.core.monitoring.report_generator.MakerMarkLedger")
 @patch("src.core.monitoring.report_generator.execute_llm_task")
@@ -17,6 +23,7 @@ async def test_generate_daily_report(
     mock_execute_llm_task,
     mock_ledger_cls,
     mock_queue_cls,
+    _mock_gh,
     tmp_path
 ):
     # Setup mocks

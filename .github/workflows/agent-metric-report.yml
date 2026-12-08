@@ -35,8 +35,21 @@ jobs:
         run: |
           uv sync
 
+      - name: Engine responsiveness bench (mock LLM, zero token cost)
+        # Network guard inside the script refuses any outbound connect, so this
+        # can never spend tokens. Non-fatal: the report marks it "unmeasured".
+        continue-on-error: true
+        env:
+          LLM_PROVIDER: sparkle_llm
+          OPENROUTER_API_KEY: sk-or-bench-placeholder
+        run: |
+          mkdir -p results/agent_reports
+          uv run python scripts/bench_engine.py --agents 1,10,50 --mode llm --calls 10 \
+            --json results/agent_reports/engine_bench.json
+
       - name: Generate Daily Report
         env:
+          GH_TOKEN: ${{ github.token }}
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY || secrets.GEMINI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}

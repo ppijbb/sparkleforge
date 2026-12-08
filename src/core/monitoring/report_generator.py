@@ -4,18 +4,25 @@ Aggregates execution metrics, calculates a strict performance score,
 and performs a critical, non-favorable review of recent code changes.
 """
 
-import os
 import json
-import time
-import subprocess
+import logging
+import os
 import re
+import subprocess
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List
-import logging
 
-from src.core.nightwelding.models import NightweldingQueue, MakerMarkLedger
 from src.core.llm_manager import TaskType, execute_llm_task
+from src.core.monitoring.momentum_metrics import (
+    collect_github_metrics,
+    engine_health,
+    load_engine_bench,
+    render_engine_section,
+    render_github_section,
+)
+from src.core.nightwelding.models import MakerMarkLedger, NightweldingQueue
 
 logger = logging.getLogger(__name__)
 
@@ -223,7 +230,7 @@ def aggregate_release_metrics(history: List[Dict[str, Any]]) -> Dict[str, Any]:
 
     if total_attempts > 0:
         average_strict_score = (
-            sum(e.get("strict_score", 0.0) * e.get("total_attempts", 0) for e in entries)
+            sum((e.get("strict_score") or 0.0) * e.get("total_attempts", 0) for e in entries)
             / total_attempts
         )
     else:
@@ -268,16 +275,21 @@ async def generate_daily_report(project_root: Path) -> Dict[str, Any]:
     first_attempt_successes = sum(1 for m in marks if m.first_attempt_success)
     first_attempt_success_rate = (first_attempt_successes / total_marks * 100.0) if total_marks > 0 else 0.0
     
-    # Calculate strict score (strictly penalizing any flaws/failures)
-    strict_score = 100.0
-    strict_score -= failed_runs * 20.0
-    
+    # Strict score is only meaningful when something was measured. An empty
+    # Nightwelding queue (e.g. an ephemeral CI runner) must not read as a perfect 100.
+    strict_score: float | None
     human_interventions = sum(1 for m in marks if m.human_intervention_required)
-    strict_score -= human_interventions * 10.0
-    
-    # Lower bound at 0
-    strict_score = max(0.0, min(100.0, strict_score))
-    
+    if total_attempts > 0 or total_marks > 0:
+        strict_score = 100.0 - failed_runs * 20.0 - human_interventions * 10.0
+        strict_score = max(0.0, min(100.0, strict_score))
+    else:
+        strict_score = None
+
+    # Measured momentum inputs (independent of the local queue).
+    github_metrics = collect_github_metrics()
+    engine_bench = load_engine_bench(reports_dir)
+    engine_summary = engine_health(engine_bench)
+
     # Fetch recent diffs
     changes = get_recent_changes()
     
@@ -327,6 +339,13 @@ async def generate_daily_report(project_root: Path) -> Dict[str, Any]:
     latest_data = {
         "date": today_str,
         "strict_score": strict_score,
+        "strict_score_measured": strict_score is not None,
+        "github": github_metrics,
+        "engine": (
+            {k: v for k, v in engine_bench.items() if k != "rows"} | {"health": engine_summary}
+            if engine_bench
+            else None
+        ),
         "metrics": {
             "total_attempts": total_attempts,
             "success_rate": success_rate,
@@ -338,6 +357,15 @@ async def generate_daily_report(project_root: Path) -> Dict[str, Any]:
     }
     latest_critique_file.write_text(json.dumps(latest_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     
+    if strict_score is None:
+        strict_score_text = "N/A (측정 데이터 없음)"
+        strict_score_note = "Nightwelding 시도·Maker Mark 0건: 점수를 매기지 않음 (100점 아님)"
+    else:
+        strict_score_text = f"{strict_score:.1f} / 100"
+        strict_score_note = "페널티 기반 하드 채점"
+    github_section = render_github_section(github_metrics)
+    engine_section = render_engine_section(engine_bench)
+
     # Write daily markdown report
     report_file = reports_dir / f"report_{datetime.now().strftime('%Y%m%d')}.md"
     markdown_content = f"""# SparkleForge Agent Metric Evaluation & Critique ({today_str})
@@ -346,13 +374,15 @@ async def generate_daily_report(project_root: Path) -> Dict[str, Any]:
 
 | 지표명 (Metric) | 수치 (Value) | 비고 |
 | :--- | :--- | :--- |
-| **종합 Strict Score** | **{strict_score:.1f} / 100** | 페널티 기반 하드 채점 |
+| **종합 Strict Score** | **{strict_score_text}** | {strict_score_note} |
 | 자율 이슈 처리도전 수 (Total Attempts) | {total_attempts} 건 | Nightwelding 실행 기준 |
 | 자동 PR 도달율 (Success Rate) | {success_rate:.1f}% | draft_opened / green 상태 도달 |
 | 최종 실패율 (Failed Rate) | {(failed_runs / total_attempts * 100.0) if total_attempts > 0 else 0.0:.1f}% | failed 상태 건수 |
 | Maker's Marks 누적 수 | {total_marks} 건 | 고도 성공 판정 기록 |
 | 첫 시도 자동성공률 (First-Attempt Success) | {first_attempt_success_rate:.1f}% | 인간의 개입 없는 완전 무결성 |
 
+{github_section}
+{engine_section}
 ## ⚠️ 냉혹한 코드 퀄리티 비평 (Critical Review)
 
 > [!WARNING]
@@ -388,7 +418,11 @@ async def generate_daily_report(project_root: Path) -> Dict[str, Any]:
         "strict_score": strict_score,
         "total_attempts": total_attempts,
         "success_rate": success_rate,
-        "total_marks": total_marks
+        "total_marks": total_marks,
+        "github": github_metrics,
+        "engine_agents": engine_bench["agents"] if engine_bench else None,
+        "engine_rss_delta_mb": engine_bench.get("rss_delta_mb") if engine_bench else None,
+        "engine_loop_lag_p99_ms": engine_bench.get("loop_lag_p99_ms") if engine_bench else None,
     })
     latest_data["trend_gap"] = trend_gap_entry
     
