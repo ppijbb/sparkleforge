@@ -163,7 +163,9 @@ def _skill_share_backend():
     from src.core.anvil.skill_marketplace import LocalSkillShareBackend
 
     share_dir = os.environ.get("SPARKLEFORGE_SKILL_MARKETPLACE_DIR", _DEFAULT_SKILL_SHARE_DIR)
-    return LocalSkillShareBackend(share_dir)
+    backend = LocalSkillShareBackend(share_dir)
+    backend.is_mock = getattr(backend, "is_mock", False)
+    return backend
 
 
 def _load_board_html() -> str:
@@ -220,15 +222,16 @@ def _discover_all_skills() -> list[dict[str, Any]]:
         has_shared = share_path.is_dir() and any(share_path.iterdir())
     except OSError:
         has_shared = True
-    if not has_shared and _skill_share_backend.__module__ == __name__ and not hasattr(_skill_share_backend, "_mock_name"):
+    backend_instance = _skill_share_backend()
+    if not has_shared and getattr(backend_instance, "is_mock", False):
         return skills
 
     try:
-        for item in _skill_share_backend().search(""):
+        for item in backend_instance.search(""):
             sname = str(item.get("name") or "")
             if sname and sname not in seen:
                 seen.add(sname)
-                manifest = _skill_share_backend().read_manifest(sname)
+                manifest = backend_instance.read_manifest(sname)
                 skills.append(
                     {
                         "name": sname,
