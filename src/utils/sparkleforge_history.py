@@ -46,16 +46,18 @@ _HISTORY_DB_PATH: Path | None = None
 
 
 def _resolve_history_db_path() -> Path:
+    import tempfile
+
     if _HISTORY_DB_PATH is not None:
         return Path(_HISTORY_DB_PATH)
     env_override = (os.environ.get("SPARKLEFORGE_HISTORY_DB") or "").strip()
     if env_override:
         p = Path(env_override).expanduser().resolve()
-        base_dir = Path.home().resolve()
-        try:
-            p.relative_to(base_dir)
-        except ValueError:
-            raise ValueError(f"Invalid SPARKLEFORGE_HISTORY_DB path: must be within {base_dir}")
+        allowed_roots = (Path.home().resolve(), Path(tempfile.gettempdir()).resolve())
+        if not any(p == root or root in p.parents for root in allowed_roots):
+            raise ValueError(
+                f"Invalid SPARKLEFORGE_HISTORY_DB path: must be within {allowed_roots[0]} or {allowed_roots[1]}"
+            )
         return p
     base_dir = Path.home().resolve()
     return base_dir / ".sparkleforge" / "history.db"
