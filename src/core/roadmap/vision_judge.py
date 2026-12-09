@@ -9,11 +9,51 @@ already used in src/core/llm_manager/providers.py._execute_openrouter_model.
 from __future__ import annotations
 
 import os
+import re
 import time
 
 import requests
 
 from src.core.llm_manager.types import get_real_api_key
+
+
+def _extract_choice_text(data: object) -> str:
+    """Extract non-empty assistant text from an OpenAI-compatible chat response.
+
+    Reasoning models (such as ``nemotron-*-reasoning:free``) frequently return
+    ``{"message": {"content": null, "reasoning": "..."}}`` when output tokens are
+    spent on chain-of-thought. Returning ``None`` directly caused an uncaught
+    ``AttributeError`` in ``cli-ux-audit-run`` and skipped Gemini/free fallbacks.
+    """
+    if not isinstance(data, dict):
+        return ""
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return ""
+    first = choices[0]
+    if not isinstance(first, dict):
+        return ""
+    message = first.get("message")
+    if not isinstance(message, dict):
+        return ""
+    content = message.get("content")
+    if isinstance(content, str) and content.strip():
+        return content
+    if isinstance(content, list):
+        joined = "".join(
+            part.get("text", "")
+            for part in content
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+        )
+        if joined.strip():
+            return joined
+    for key in ("reasoning", "reasoning_content"):
+        reasoning = message.get(key)
+        if isinstance(reasoning, str) and "NO_ACTIONABLE_CLI_UX_ISSUES" in reasoning:
+            tail = reasoning.strip().splitlines()[-1].strip()
+            if tail == "NO_ACTIONABLE_CLI_UX_ISSUES":
+                return "NO_ACTIONABLE_CLI_UX_ISSUES"
+    return ""
 
 # :free -- the previous default (google/gemini-2.5-flash) is a paid model this
 # project's free-tier OpenRouter key can't pay for (see issue #1761); this one
@@ -73,6 +113,11 @@ def _call_free_vision_fallback(prompt_text: str, image_data_urls: list[str], tim
         "max_tokens": 4096,
     }
     resp = requests.post(endpoint, json=payload, timeout=timeout)
+    if resp.status_code in (402, 429):
+        match = re.search(r"Retry after\s+(\d+)\s*s", resp.text or "", re.IGNORECASE)
+        wait_s = min(int(match.group(1)) + 1, 60) if match else 5
+        time.sleep(wait_s)
+        resp = requests.post(endpoint, json=payload, timeout=timeout)
     if resp.status_code == 400:
         # Fallback to text-only prompt (which already embeds the full PTY transcripts)
         resp = requests.post(
@@ -86,8 +131,10 @@ def _call_free_vision_fallback(prompt_text: str, image_data_urls: list[str], tim
         )
     if resp.status_code != 200:
         raise RuntimeError(f"Free vision fallback {resp.status_code}: {resp.text[:200]}")
-    data = resp.json()
-    return data["choices"][0]["message"]["content"]
+    text = _extract_choice_text(resp.json())
+    if not text:
+        raise RuntimeError("Free vision fallback returned empty content")
+    return text
 
 
 def call_vision_judge(
@@ -128,19 +175,31 @@ def call_vision_judge(
         }
 
         for attempt in range(max_retries):
-            response = requests.post(
-                "https://openrouter.ai/api/v1/chat/completions",
-                headers=headers,
-                json=payload,
-                timeout=timeout,
-            )
-            if response.status_code == 200:
-                data = response.json()
-                if "error" not in data:
-                    return data["choices"][0]["message"]["content"]
-                last_error = data["error"]
+            try:
+                response = requests.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    headers=headers,
+                    json=payload,
+                    timeout=timeout,
+                )
+            except Exception as req_err:
+                last_error = f"request error: {req_err}"
             else:
-                last_error = {"status": response.status_code, "body": response.text[:200]}
+                if response.status_code == 200:
+                    try:
+                        data = response.json()
+                    except Exception as json_err:
+                        last_error = f"invalid json: {json_err}"
+                    else:
+                        if isinstance(data, dict) and "error" in data:
+                            last_error = data["error"]
+                        else:
+                            text = _extract_choice_text(data)
+                            if text:
+                                return text
+                            last_error = {"error": "empty or null message.content"}
+                else:
+                    last_error = {"status": response.status_code, "body": response.text[:200]}
 
             if attempt < max_retries - 1:
                 time.sleep(2**attempt)
