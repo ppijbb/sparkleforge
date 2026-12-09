@@ -1198,14 +1198,22 @@ async def handle_nightwelding_command(args):
             )
             post_target = getattr(args, "post_to_issue", None)
             if post_target is not None:
-                check_proc = subprocess.run(["gh", "issue", "view", str(post_target)], capture_output=True, text=True, check=False)
+                import subprocess
+
+                check_proc = subprocess.run(
+                    ["gh", "issue", "view", str(post_target)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
                 if check_proc.returncode != 0:
                     logger.error(f"Issue #{post_target} does not exist or cannot be accessed.")
                     return 1
                 logger.info(f"[OK] Nightwelding digest posted to issue #{post_target}.")
             else:
-                from src.core.nightwelding.github_adapter import render_digest_markdown
                 from rich.console import Console
+
+                from src.core.nightwelding.github_adapter import render_digest_markdown
                 console = Console(force_terminal=True)
                 console.print(render_digest_markdown(digest, top_n=getattr(args, "top_n", 10)))
         except Exception as e:
@@ -1380,7 +1388,11 @@ async def handle_ci_command(args):
     elif args.ci_command == "issue-digest":
         import os
 
-        from src.core.ci.issue_digest import apply_digest, build_digest, fetch_open_issues
+        from src.core.ci.issue_digest import (
+            apply_digest,
+            build_digest,
+            fetch_open_issues,
+        )
 
         repo = args.repo or os.getenv("GITHUB_REPOSITORY", "")
         if not repo:
@@ -1406,7 +1418,11 @@ async def handle_ci_command(args):
     elif args.ci_command == "collect-todos":
         import json
 
-        from src.core.ci.todo_inventory import collect_todos, generate_inventory, generate_json_inventory
+        from src.core.ci.todo_inventory import (
+            collect_todos,
+            generate_inventory,
+            generate_json_inventory,
+        )
 
         todos = collect_todos(project_root)
         docs_dir = project_root / "docs"
@@ -1665,7 +1681,10 @@ async def handle_report_command(args):
         from zoneinfo import ZoneInfo
 
         from src.core.cli_agents.base_cli_agent import BaseCLIAgent, CLIAgentConfig
-        from src.core.roadmap.cli_ux_audit import DEFAULT_AUDIT_COMMANDS, build_cli_ux_audit_prompt
+        from src.core.roadmap.cli_ux_audit import (
+            DEFAULT_AUDIT_COMMANDS,
+            build_cli_ux_audit_prompt,
+        )
 
         class _AuditRunner(BaseCLIAgent):
             async def execute_query(self, query, **kwargs):
@@ -1696,8 +1715,14 @@ async def handle_report_command(args):
         from zoneinfo import ZoneInfo
 
         from src.core.cli_agents.base_cli_agent import BaseCLIAgent, CLIAgentConfig
-        from src.core.roadmap.cli_ux_audit import DEFAULT_AUDIT_COMMANDS, build_cli_ux_audit_prompt
-        from src.core.roadmap.terminal_render import png_to_data_url, render_transcript_to_png
+        from src.core.roadmap.cli_ux_audit import (
+            DEFAULT_AUDIT_COMMANDS,
+            build_cli_ux_audit_prompt,
+        )
+        from src.core.roadmap.terminal_render import (
+            png_to_data_url,
+            render_transcript_to_png,
+        )
         from src.core.roadmap.vision_judge import call_vision_judge
 
         class _AuditRunner(BaseCLIAgent):
@@ -1725,6 +1750,11 @@ async def handle_report_command(args):
             verdict = call_vision_judge(prompt, image_urls)
         except Exception as e:
             sys.stderr.write(f"cli-ux-audit-run: vision judge call failed: {e}\n")
+            sys.stderr.flush()
+            return 1
+
+        if not isinstance(verdict, str) or not verdict.strip():
+            sys.stderr.write("cli-ux-audit-run: vision judge returned empty verdict\n")
             sys.stderr.flush()
             return 1
 
@@ -1828,8 +1858,9 @@ async def handle_report_command(args):
             sys.stdout.flush()
             return 0
 
-    from src.cli.commands.report import report_command
     from rich.console import Console
+
+    from src.cli.commands.report import report_command
 
     class CliShim:
         def __init__(self):
