@@ -11,8 +11,9 @@ import asyncio
 import logging
 import random
 import time
-import httpx
 from typing import Any, Dict, List, Optional
+
+import httpx
 
 logger = logging.getLogger(__name__)
 
@@ -30,13 +31,14 @@ class OpenRouterClient:
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         return False
 
+    # 기본 모델 정책: 반드시 low-cost 모델이 default로 지정되어야 합니다 (고비용 Pro/Sonnet 기본 지정 금지).
     async def generate_response(
         self,
         messages: List[Dict[str, str]],
-        model: str = "anthropic/claude-3.5-sonnet",
+        model: str = "google/gemini-3.5-flash-lite",
         max_retries: int = 3,
         timeout: float = 30.0,
-        extra_headers: Optional[Dict[str, str]] = None,
+        extra_headers: Dict[str, str] | None = None,
     ) -> str:
         """Generate a response from OpenRouter with retry logic and error normalization."""
         headers = {

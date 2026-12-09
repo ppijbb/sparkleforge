@@ -128,7 +128,8 @@ jobs:
             tests/test_iot_adapter.py \
             tests/test_coordinator.py \
             tests/test_session_concurrency_limit.py \
-            tests/test_session_quota.py
+            tests/test_session_quota.py \
+            tests/test_no_high_cost_default_models.py
 
   # Required Status Check 5: GitHub Actions syntax (Layer 5)
   workflow-lint:

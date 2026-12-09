@@ -321,7 +321,10 @@ class HealthMonitor:
                 self.config.llm, "planning_model", "gemini-3.5-flash-lite"
             ),
             "reasoning_model": getattr(self.config.llm, "reasoning_model", "gemini-3.5-flash-lite"),
-            "verification_model": getattr(self.config.llm, "verification_model", "claude-sonnet-4"),
+            # 기본 모델 정책: 반드시 low-cost 모델이 default 폴백으로 지정되어야 합니다.
+            "verification_model": getattr(
+                self.config.llm, "verification_model", "gemini-3.5-flash-lite"
+            ),
             "generation_model": getattr(
                 self.config.llm, "generation_model", "gemini-3.5-flash-lite"
             ),

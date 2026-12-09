@@ -5,17 +5,17 @@ Designed to be completely decoupled: if Supabase credentials are not found,
 it gracefully logs a warning/debug message and skips the operation without throwing errors.
 """
 
+import asyncio
 import logging
 import os
-import asyncio
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
-from datetime import datetime, timedelta, timezone
 
 logger = logging.getLogger(__name__)
 
 # Try to import supabase client
 try:
-    from supabase import create_client, Client
+    from supabase import Client, create_client
     HAS_SUPABASE = True
 except ImportError:
     HAS_SUPABASE = False
@@ -46,11 +46,11 @@ async def publish_report(
     full_report: str,
     confidence_score: float = 0.0,
     source_count: int = 0,
-    sources: Optional[List[Dict[str, Any]]] = None,
-    keywords: Optional[List[str]] = None,
-    user_id: Optional[str] = None,
-    summary: Optional[str] = None,
-) -> Optional[Dict[str, Any]]:
+    sources: List[Dict[str, Any]] | None = None,
+    keywords: List[str] | None = None,
+    user_id: str | None = None,
+    summary: str | None = None,
+) -> Dict[str, Any] | None:
     """Publish a completed research report to the Supabase database.
 
     Returns the inserted record if successful, or None.
@@ -107,7 +107,7 @@ async def publish_report(
         return None
 
 
-async def create_job(topic: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+async def create_job(topic: str, user_id: str | None = None) -> Dict[str, Any] | None:
     """Create a new pending research job in Supabase."""
     client = get_supabase_client()
     if not client:
@@ -137,7 +137,7 @@ _TERMINAL_JOB_STATUSES = {"completed", "failed"}
 
 
 async def update_job_status(
-    job_id: str, status: str, error_message: Optional[str] = None
+    job_id: str, status: str, error_message: str | None = None
 ) -> bool:
     """Update status of a research job in Supabase.
 
@@ -150,13 +150,13 @@ async def update_job_status(
 
     data = {
         "status": status,
-        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "updated_at": datetime.now(UTC).isoformat(),
     }
     if error_message:
         data["error_message"] = error_message
     if status in _TERMINAL_JOB_STATUSES:
         data["expires_at"] = (
-            datetime.now(timezone.utc) + timedelta(days=FORGE_JOB_TTL_DAYS)
+            datetime.now(UTC) + timedelta(days=FORGE_JOB_TTL_DAYS)
         ).isoformat()
 
     try:
@@ -178,6 +178,8 @@ async def update_job_status(
 FRONTIER_PRICING: Dict[str, Dict[str, float]] = {
     "claude-opus-4": {"input": 15.00, "output": 75.00},
 }
+# NOTE: 아래 가격은 실제 호출용 기본 모델이 아니라, 저비용 모델 사용으로 절감한 비용(cost savings)을
+# 산출하기 위한 비교 기준치(reference benchmark) 전용 상수입니다. 런타임 LLM 기본값은 반드시 low-cost 모델이어야 합니다.
 DEFAULT_FRONTIER_MODEL = "claude-opus-4"
 
 
@@ -244,7 +246,7 @@ _REPORT_COLUMNS = (
 )
 
 
-async def get_job_status(job_id: str) -> Optional[Dict[str, Any]]:
+async def get_job_status(job_id: str) -> Dict[str, Any] | None:
     """Fetch one research job's row from Supabase by id, or None if unconfigured/not found.
 
     Raises SupabaseQueryError if the query itself fails (row not present is
@@ -268,7 +270,7 @@ async def get_job_status(job_id: str) -> Optional[Dict[str, Any]]:
     return response.data[0] if response.data else None
 
 
-async def get_report(report_id: str) -> Optional[Dict[str, Any]]:
+async def get_report(report_id: str) -> Dict[str, Any] | None:
     """Fetch one published report row from Supabase by id, or None if unconfigured/not found.
 
     Raises SupabaseQueryError if the query itself fails (row not present is

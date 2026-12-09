@@ -28,8 +28,9 @@ logger = logging.getLogger(__name__)
 # Anthropic Computer Use beta identifier
 COMPUTER_USE_BETA = "computer-use-2024-10-22"
 
-# Default model that supports Computer Use
-DEFAULT_MODEL = os.getenv("COMPUTER_USE_MODEL", "claude-sonnet-4-5")
+# 기본 모델 정책: 반드시 low-cost 모델(gemini-3.1-flash-lite-preview 등)이 default로 지정되어야 합니다.
+# 고비용 Pro/Sonnet/Opus 모델을 기본값으로 하드코딩해서는 안 됩니다.
+DEFAULT_MODEL = os.getenv("COMPUTER_USE_MODEL", "gemini-3.1-flash-lite-preview")
 
 # Maximum number of screenshot→action iterations before giving up
 MAX_ITERATIONS = int(os.getenv("COMPUTER_USE_MAX_ITERATIONS", "20"))

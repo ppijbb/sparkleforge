@@ -523,11 +523,19 @@ class MultiModelOrchestrator(
 
 
     def get_best_model_for_task(self, task_type: TaskType) -> str:
-        """작업에 최적 모델 반환."""
+        """작업에 최적 모델 반환 (기본 정책: low-cost 모델만 default 후보로 허용)."""
+        from src.core.llm_manager.types import (
+            allow_high_cost_models,
+            is_high_cost_model_id,
+        )
+
+        high_cost_ok = allow_high_cost_models()
         best_model = None
         best_score = 0.0
 
-        for model_name in self.models:
+        for model_name, cfg in self.models.items():
+            if not high_cost_ok and is_high_cost_model_id(cfg.model_id, cfg.cost_per_token):
+                continue
             score = self.performance_tracker.get_model_score(model_name, task_type)
             if score > best_score:
                 best_score = score
@@ -537,6 +545,9 @@ class MultiModelOrchestrator(
             return best_model
         if "gemini-flash-lite" in self.models:
             return "gemini-flash-lite"
+        for model_name, cfg in self.models.items():
+            if high_cost_ok or not is_high_cost_model_id(cfg.model_id, cfg.cost_per_token):
+                return model_name
         return next(iter(self.models), "free/openai")
 
 

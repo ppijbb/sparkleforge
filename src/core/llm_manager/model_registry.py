@@ -217,54 +217,72 @@ class ModelRegistryMixin:
 
 
     def _load_google_models(self):
-        """Gemini 모델 로딩 (GOOGLE_API_KEY가 있을 때만 호출됨)."""
-        # Gemini Flash Lite (빠른 계획, 압축)
+        """Gemini 모델 로딩 (GOOGLE_API_KEY가 있을 때만 호출됨).
+
+        기본 모델 정책: 반드시 low-cost 모델(gemini-3.5-flash-lite,
+        gemini-3.1-flash-lite-preview 등)이 default로 지정되어야 합니다.
+        고비용 '-pro' 계열 모델을 기본값으로 등록하거나 라우팅해서는 안 됩니다.
+        """
+        from src.core.llm_manager.types import allow_high_cost_models
+
+        all_capabilities = list(TaskType)
+
+        # Low-cost default #1: Gemini Flash Lite (전 작업 유형 기본 담당)
         self.models["gemini-flash-lite"] = ModelConfig(
             name="gemini-flash-lite",
             provider="google",
             model_id="gemini-3.5-flash-lite",
             temperature=0.1,
-            max_tokens=2000,
-            cost_per_token=0.0001,
-            speed_rating=9.0,
-            quality_rating=7.0,
-            capabilities=[TaskType.PLANNING, TaskType.COMPRESSION, TaskType.RESEARCH],
-        )
-
-        # Gemini Pro (복잡한 추론, 분석)
-        self.models["gemini-pro"] = ModelConfig(
-            name="gemini-pro",
-            provider="google",
-            model_id="gemini-3.8-pro",
-            temperature=0.2,
             max_tokens=4000,
-            cost_per_token=0.0005,
-            speed_rating=6.0,
-            quality_rating=9.0,
-            capabilities=[
-                TaskType.DEEP_REASONING,
-                TaskType.ANALYSIS,
-                TaskType.SYNTHESIS,
-            ],
+            cost_per_token=0.00005,
+            speed_rating=9.5,
+            quality_rating=8.5,
+            capabilities=list(all_capabilities),
         )
 
-        # Gemini Flash (균형잡힌 성능)
+        # Low-cost default #2: Gemini 3.1 Flash Lite Preview (개발 단계 우선 저비용 모델)
+        self.models["gemini-3.1-flash-lite-preview"] = ModelConfig(
+            name="gemini-3.1-flash-lite-preview",
+            provider="google",
+            model_id="gemini-3.1-flash-lite-preview",
+            temperature=0.1,
+            max_tokens=4000,
+            cost_per_token=0.00005,
+            speed_rating=9.5,
+            quality_rating=8.3,
+            capabilities=list(all_capabilities),
+        )
+
+        # Low-cost tier #3: Gemini Flash (무료/저비용 표준 티어)
         self.models["gemini-flash"] = ModelConfig(
             name="gemini-flash",
             provider="google",
             model_id="gemini-3.8-flash",
             temperature=0.1,
-            max_tokens=2000,
-            cost_per_token=0.0002,
-            speed_rating=8.0,
-            quality_rating=8.0,
-            capabilities=[
-                TaskType.GENERATION,
-                TaskType.VERIFICATION,
-                TaskType.RESEARCH,
-                TaskType.CREATIVE,
-            ],
+            max_tokens=4000,
+            cost_per_token=0.00015,
+            speed_rating=8.5,
+            quality_rating=8.8,
+            capabilities=list(all_capabilities),
         )
+
+        # 고비용 Pro 모델은 default로 절대 등록하지 않음 (명시적 옵트인 시에만 허용)
+        if allow_high_cost_models():
+            self.models["gemini-pro"] = ModelConfig(
+                name="gemini-pro",
+                provider="google",
+                model_id="gemini-2.5-pro",
+                temperature=0.2,
+                max_tokens=4000,
+                cost_per_token=0.00125,
+                speed_rating=6.0,
+                quality_rating=9.0,
+                capabilities=[
+                    TaskType.DEEP_REASONING,
+                    TaskType.ANALYSIS,
+                    TaskType.SYNTHESIS,
+                ],
+            )
 
 
     def _load_openrouter_models(self):
@@ -564,10 +582,26 @@ class ModelRegistryMixin:
 
 
     def _load_openai_models(self):
-        """OpenAI/GPT 모델 로딩."""
-        # 주요 GPT 모델들 (GPT-6 패밀리 및 레거시 호환 모델)
+        """OpenAI/GPT 모델 로딩.
+
+        기본 모델 정책: 반드시 low-cost 모델(gpt-5-nano, gpt-6-luna, gpt-5-mini,
+        gpt-4o-mini)이 default로 지정되어야 합니다. 고비용 플래그십(gpt-6-sol,
+        gpt-6.1-sol)은 스키마/비용 비율 호환성 메타데이터로만 유지되며 기본 자동 라우팅에서는 제외됩니다.
+        """
+        all_capabilities = list(TaskType)
         gpt_models = [
-            # 최신 GPT-6 라인업
+            # Low-cost default #1: gpt-5-nano (개발 단계 최우선 초저비용 모델, 전 작업 유형 지원)
+            {
+                "name": "gpt-5-nano",
+                "model_id": "gpt-5-nano",
+                "speed_rating": 9.2,
+                "quality_rating": 8.5,
+                "cost_per_token": 0.00005,
+                "temperature": 0.1,
+                "max_tokens": 4000,
+                "capabilities": list(all_capabilities),
+            },
+            # Low-cost default #2: gpt-6-luna (초저비용/고속 경량 모델, 전 작업 유형 지원)
             {
                 "name": "gpt-6-luna",
                 "model_id": "gpt-6-luna",
@@ -576,45 +610,9 @@ class ModelRegistryMixin:
                 "cost_per_token": 0.00005,  # 초저비용/고속 경량 모델 (mini 대체)
                 "temperature": 0.1,
                 "max_tokens": 4000,
-                "capabilities": [
-                    TaskType.GENERATION,
-                    TaskType.VERIFICATION,
-                    TaskType.RESEARCH,
-                    TaskType.PLANNING,
-                    TaskType.COMPRESSION,
-                ],
+                "capabilities": list(all_capabilities),
             },
-            {
-                "name": "gpt-6-sol",
-                "model_id": "gpt-6-sol",
-                "speed_rating": 8.0,
-                "quality_rating": 9.5,
-                "cost_per_token": 0.005,  # 고비용 심층 추론/분석 모델 (Luna 대비 100배)
-                "temperature": 0.2,
-                "max_tokens": 8192,
-                "capabilities": [
-                    TaskType.DEEP_REASONING,
-                    TaskType.ANALYSIS,
-                    TaskType.SYNTHESIS,
-                    TaskType.CREATIVE,
-                ],
-            },
-            {
-                "name": "gpt-6.1-sol",
-                "model_id": "gpt-6.1-sol",
-                "speed_rating": 8.5,
-                "quality_rating": 9.8,
-                "cost_per_token": 0.008,  # 최상위 프론티어 코딩/분석 모델
-                "temperature": 0.2,
-                "max_tokens": 8192,
-                "capabilities": [
-                    TaskType.DEEP_REASONING,
-                    TaskType.ANALYSIS,
-                    TaskType.RESEARCH,
-                    TaskType.PLANNING,
-                ],
-            },
-            # 기존 레거시 및 경량 호환 모델 (기존 기능/설정 보존)
+            # 기존 레거시 및 경량 호환 모델 (low-cost)
             {
                 "name": "gpt-5-mini",
                 "model_id": "gpt-5-mini",
@@ -630,20 +628,6 @@ class ModelRegistryMixin:
                 ],
             },
             {
-                "name": "gpt-5-nano",
-                "model_id": "gpt-5-nano",
-                "speed_rating": 7.0,
-                "quality_rating": 9.5,
-                "cost_per_token": 0.00005,
-                "temperature": 0.1,
-                "max_tokens": 2000,
-                "capabilities": [
-                    TaskType.DEEP_REASONING,
-                    TaskType.ANALYSIS,
-                    TaskType.SYNTHESIS,
-                ],
-            },
-            {
                 "name": "gpt-4o-mini",
                 "model_id": "gpt-4o-mini",
                 "speed_rating": 9.0,
@@ -655,6 +639,37 @@ class ModelRegistryMixin:
                     TaskType.PLANNING,
                     TaskType.COMPRESSION,
                     TaskType.RESEARCH,
+                ],
+            },
+            # 고비용 모델: SPARKLE_ALLOW_HIGH_COST_MODELS=1 옵트인 없이는 기본 라우팅(select_model)에서 자동 배제됨
+            {
+                "name": "gpt-6-sol",
+                "model_id": "gpt-6-sol",
+                "speed_rating": 8.0,
+                "quality_rating": 9.5,
+                "cost_per_token": 0.005,  # 고비용 심층 추론/분석 모델 (Luna 대비 100배 - default 선택 금지)
+                "temperature": 0.2,
+                "max_tokens": 8192,
+                "capabilities": [
+                    TaskType.DEEP_REASONING,
+                    TaskType.ANALYSIS,
+                    TaskType.SYNTHESIS,
+                    TaskType.CREATIVE,
+                ],
+            },
+            {
+                "name": "gpt-6.1-sol",
+                "model_id": "gpt-6.1-sol",
+                "speed_rating": 8.5,
+                "quality_rating": 9.8,
+                "cost_per_token": 0.008,  # 고비용 프론티어 모델 (default 선택 금지)
+                "temperature": 0.2,
+                "max_tokens": 8192,
+                "capabilities": [
+                    TaskType.DEEP_REASONING,
+                    TaskType.ANALYSIS,
+                    TaskType.RESEARCH,
+                    TaskType.PLANNING,
                 ],
             },
         ]

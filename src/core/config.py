@@ -117,9 +117,21 @@ ServerSpec = StdioServerSpec | HTTPServerSpec
 # Shared default model constants. Referenced by both the Pydantic default_factory
 # in researcher_config.py and load_config_from_env so a future model tier change
 # is a single edit.
-DEFAULT_COUNCIL_MODELS: List[str] = ["gpt-5-mini", "anthropic/claude-haiku-4.5"]
-DEFAULT_CHAIRMAN_MODEL: str = "gpt-5-mini"
-ALLOWED_MINI_MODELS: tuple[str, ...] = ("gpt-4o-mini", "gpt-5-mini", "gpt-6-luna")
+# 기본 모델 정책: 반드시 low-cost 모델(gemini-3.1-flash-lite-preview, gpt-5-nano 등)이 default로 지정되어야 합니다.
+DEFAULT_COUNCIL_MODELS: List[str] = [
+    "google/gemini-3.1-flash-lite-preview",
+    "openai/gpt-5-nano",
+    "anthropic/claude-haiku-4.5",
+]
+DEFAULT_CHAIRMAN_MODEL: str = "google/gemini-3.1-flash-lite-preview"
+ALLOWED_MINI_MODELS: tuple[str, ...] = (
+    "gpt-4o-mini",
+    "gpt-5-nano",
+    "gpt-5-mini",
+    "gpt-6-luna",
+    "gemini-3.1-flash-lite-preview",
+    "gemini-3.5-flash-lite",
+)
 
 
 def servers_to_mcp_config(
