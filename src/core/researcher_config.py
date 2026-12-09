@@ -408,11 +408,12 @@ class CouncilConfig(BaseModel):
     enabled: bool = True  # 기본 활성화
     auto_activate: bool = True  # 자동 활성화 기본값
 
-    # Council models - Optional with defaults (2026-08 기준 각 provider lite/mini 계열)
+    # 기본 모델 정책: 반드시 low-cost 모델(gemini-3.5-flash-lite, gemini-3.1-flash-lite-preview, gpt-5-nano 등)이
+    # default로 지정되어야 하며, 고비용(Pro/Sonnet/Opus/Sol/Max) 모델은 기본 지정이 금지됩니다.
     council_models: List[str] = Field(
         default_factory=lambda: [
             "google/gemini-3.5-flash-lite",
-            "openai/gpt-5-mini",
+            "openai/gpt-5-nano",
             "anthropic/claude-haiku-4.5",
         ]
     )
@@ -435,23 +436,36 @@ class CouncilConfig(BaseModel):
 
     @field_validator("council_models")
     def validate_council_models(cls, v):
-        """Validate council models - lite/mini-tier only, no flagship gpt-4."""
+        """Validate council models - low-cost models MUST be default; reject high-cost tiers."""
+        from src.core.llm_manager.types import (
+            allow_high_cost_models,
+            is_high_cost_model_id,
+        )
+
         if not v:
             raise ValueError("council_models cannot be empty")
-        # gpt-4 사용 금지 검증 (gpt-4o-mini는 저비용 변종이라 예외)
+        if allow_high_cost_models():
+            return v
         for model in v:
-            if "gpt-4" in model.lower() and "gpt-4o-mini" not in model.lower():
+            if is_high_cost_model_id(model):
                 raise ValueError(
-                    f"gpt-4 flagship models are not allowed. Use a lite/mini-tier model instead. Found: {model}"
+                    f"High-cost flagship/pro models are not allowed by default. "
+                    f"Use a low-cost lite/nano/mini or :free model instead. Found: {model}"
                 )
         return v
 
     @field_validator("chairman_model")
     def validate_chairman_model(cls, v):
-        """Validate chairman model - lite/mini-tier only, no flagship gpt-4."""
-        if "gpt-4" in v.lower() and "gpt-4o-mini" not in v.lower():
+        """Validate chairman model - low-cost models MUST be default; reject high-cost tiers."""
+        from src.core.llm_manager.types import (
+            allow_high_cost_models,
+            is_high_cost_model_id,
+        )
+
+        if not allow_high_cost_models() and is_high_cost_model_id(v):
             raise ValueError(
-                f"gpt-4 flagship models are not allowed. Use a lite/mini-tier model instead. Found: {v}"
+                f"High-cost flagship/pro models are not allowed by default. "
+                f"Use a low-cost lite/nano/mini or :free model instead. Found: {v}"
             )
         return v
 

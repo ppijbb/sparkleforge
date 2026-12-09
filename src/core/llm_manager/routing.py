@@ -8,7 +8,12 @@ import os
 import time
 from typing import List
 
-from src.core.llm_manager.types import TaskType, has_real_api_key
+from src.core.llm_manager.types import (
+    TaskType,
+    allow_high_cost_models,
+    has_real_api_key,
+    is_high_cost_model_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -116,13 +121,24 @@ class RoutingMixin:
             )
 
         # 작업 유형에 적합한 모델 필터링
+        # 기본 라우팅 정책: 반드시 low-cost 모델이 default로 지정/선택되어야 하며,
+        # SPARKLE_ALLOW_HIGH_COST_MODELS=1이 아닌 한 고비용(Pro/Sonnet/Opus/Sol/Max) 모델은 자동 선택에서 제외합니다.
+        high_cost_ok = allow_high_cost_models()
         suitable_models = [
-            name for name, config in self.models.items() if task_type in config.capabilities
+            name
+            for name, config in self.models.items()
+            if task_type in config.capabilities
+            and (high_cost_ok or not is_high_cost_model_id(config.model_id, config.cost_per_token))
+        ]
+        low_cost_names = [
+            name
+            for name, config in self.models.items()
+            if high_cost_ok or not is_high_cost_model_id(config.model_id, config.cost_per_token)
         ]
         default_fallback = (
             "gemini-flash-lite"
             if "gemini-flash-lite" in self.models
-            else next(iter(self.models), "free/openai")
+            else (low_cost_names[0] if low_cost_names else next(iter(self.models), "free/openai"))
         )
 
         if not suitable_models:

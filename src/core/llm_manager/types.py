@@ -55,6 +55,62 @@ def has_real_api_key(*env_names: str) -> bool:
     return any(bool(get_real_api_key(name)) for name in env_names)
 
 
+# 기본 모델 정책: 개발 및 기본 런타임에서는 반드시 저비용(low-cost) 모델
+# (예: gemini-3.1-flash-lite-preview, gemini-3.5-flash-lite, gpt-5-nano, $0 :free 티어)이
+# default로 지정되어야 합니다. 고비용 Pro/Opus/Sonnet/Sol/Max 계열은 명시적 옵트인 없이는 기본 선택 금지.
+LOW_COST_MAX_PER_TOKEN: float = 0.0002
+
+_HIGH_COST_SUBSTRINGS: tuple[str, ...] = (
+    "claude-opus",
+    "claude-3-opus",
+    "claude-3.5-opus",
+    "claude-4-opus",
+    "claude-sonnet",
+    "claude-3-sonnet",
+    "claude-3.5-sonnet",
+    "claude-3.7-sonnet",
+    "claude-4-sonnet",
+    "gpt-6-sol",
+    "gpt-6.1-sol",
+    "gemini-4-",
+    "mistral-large",
+    "o1-preview",
+    "o1-pro",
+    "o3-pro",
+)
+
+
+def allow_high_cost_models() -> bool:
+    """Return True only when high-cost models are explicitly unlocked via env."""
+    return os.getenv("SPARKLE_ALLOW_HIGH_COST_MODELS", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+
+def is_high_cost_model_id(model_id: str | None, cost_per_token: float | None = None) -> bool:
+    """Return True if ``model_id`` or ``cost_per_token`` belongs to a high-cost tier.
+
+    Zero-cost ``:free`` models and low-cost lite/nano/mini variants return False.
+    """
+    if not model_id:
+        return False
+    lowered = model_id.strip().lower()
+    if lowered.endswith(":free") or lowered.startswith("free/"):
+        return False
+    if cost_per_token is not None and cost_per_token > LOW_COST_MAX_PER_TOKEN:
+        return True
+    if "gpt-4" in lowered and "gpt-4o-mini" not in lowered and "gpt-4.1-mini" not in lowered and "gpt-4.1-nano" not in lowered:
+        return True
+    if any(token in lowered for token in _HIGH_COST_SUBSTRINGS):
+        return True
+    bare = lowered.split(":", 1)[0]
+    if bare.endswith("-pro") or "-pro-" in bare or bare.endswith("-max") or "-max-" in bare:
+        return True
+    return False
+
+
 class TaskType(Enum):
     """작업 유형."""
 
