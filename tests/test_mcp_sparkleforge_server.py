@@ -8,7 +8,9 @@ import pytest
 from src.core.mcp_servers.sparkleforge_server import _discover_all_skills
 
 
-def test_discover_all_skills_handles_marketplace_exception(caplog):
+def test_discover_all_skills_handles_marketplace_exception(caplog, monkeypatch, tmp_path):
+    monkeypatch.setattr("src.core.mcp_servers.sparkleforge_server._REPO_ROOT", tmp_path)
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
     with caplog.at_level(logging.WARNING), patch(
         "src.core.mcp_servers.sparkleforge_server._skill_share_backend"
     ) as mock_backend_fn:

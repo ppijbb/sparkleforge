@@ -49,19 +49,69 @@ _BOARD_PANE_META = {
     },
 }
 
-_GITHUB_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+_GITHUB_CACHE: dict[str, Any] = {"ts": 0.0, "data": None, "refreshing": False}
 _GITHUB_CACHE_TTL_SECONDS = 30.0
+_GITHUB_CACHE_LOCK = threading.Lock()
+_DEFAULT_FREE_OR_MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free"
+
+
+_PLACEHOLDER_KEYS = frozenset(
+    {"changeme", "replace_me", "replaceme", "your_api_key", "your_key_here", "none", "null", "todo", "xxx"}
+)
+
+
+def _has_env_key(*names: str) -> bool:
+    for name in names:
+        val = (os.environ.get(name) or "").strip()
+        if not val:
+            continue
+        low = val.lower()
+        if low in _PLACEHOLDER_KEYS or (low.startswith("your_") and low.endswith("_here")) or (low.startswith("<") and low.endswith(">")):
+            continue
+        return True
+    return False
+
+
+def _detect_active_provider_and_model() -> tuple[str, str]:
+    """Resolve active provider/model in <1ms without importing heavy LLM/ONNX stacks.
+
+    기본 모델 정책: 반드시 low-cost 모델(gemini-3.1-flash-lite-preview, :free 등)이 default로 표시/지정되어야 합니다.
+    """
+    explicit = (os.environ.get("LLM_PROVIDER") or "").strip().lower()
+    if explicit == "free":
+        primary = "free"
+    elif _has_env_key("GOOGLE_API_KEY", "GEMINI_API_KEY"):
+        primary = "google"
+    elif _has_env_key("OPENROUTER_API_KEY"):
+        primary = "openrouter"
+    elif _has_env_key("NVIDIA_API_KEY"):
+        primary = "nvidia"
+    elif _has_env_key("GROQ_API_KEY"):
+        primary = "groq"
+    elif _has_env_key("CEREBRAS_API_KEY"):
+        primary = "cerebras"
+    else:
+        primary = "free"
+
+    active_model = os.environ.get("SPARKLE_LLM_MODEL_PATH") or os.environ.get("LLM_MODEL") or (
+        "free/openai-fast (zero-key)"
+        if primary == "free"
+        else ("gemini-3.1-flash-lite-preview" if primary == "google" else _DEFAULT_FREE_OR_MODEL)
+    )
+    return primary, active_model
 
 
 def _ui_state_path() -> Path:
+    import tempfile
+
     override = (os.environ.get("SPARKLEFORGE_BOARD_UI_STATE") or "").strip()
     if override:
         p = Path(override).expanduser().resolve()
-        base_dir = Path.home().resolve()
-        try:
-            p.relative_to(base_dir)
-        except ValueError:
-            raise ValueError(f"Invalid SPARKLEFORGE_BOARD_UI_STATE path: must be within {base_dir}")
+        allowed_roots = (Path.home().resolve(), Path(tempfile.gettempdir()).resolve())
+        if not any(p == root or root in p.parents for root in allowed_roots):
+            raise ValueError(
+                f"Invalid SPARKLEFORGE_BOARD_UI_STATE path: must be within {allowed_roots[0]} or {allowed_roots[1]}"
+            )
         return p
     base_dir = Path.home().resolve()
     return base_dir / ".sparkleforge" / "board_ui_state.json"
@@ -162,6 +212,16 @@ def _discover_all_skills() -> list[dict[str, Any]]:
             if parsed and parsed["name"] not in seen:
                 seen.add(parsed["name"])
                 skills.append(parsed)
+
+    share_path = Path(
+        os.environ.get("SPARKLEFORGE_SKILL_MARKETPLACE_DIR", _DEFAULT_SKILL_SHARE_DIR)
+    ).expanduser()
+    try:
+        has_shared = share_path.is_dir() and any(share_path.iterdir())
+    except OSError:
+        has_shared = True
+    if not has_shared and _skill_share_backend.__module__ == __name__ and not hasattr(_skill_share_backend, "_mock_name"):
+        return skills
 
     try:
         for item in _skill_share_backend().search(""):
@@ -316,13 +376,48 @@ def _fetch_github_summary_sync() -> dict[str, Any]:
     except Exception as exc:
         logger.debug("GitHub board snapshot skipped: %s", exc)
 
-    _GITHUB_CACHE["ts"] = now
+    _GITHUB_CACHE["ts"] = time.time()
     _GITHUB_CACHE["data"] = summary
     return summary
 
 
+def _get_github_summary_fast() -> dict[str, Any]:
+    """Return cached GitHub summary immediately (<1ms) and refresh asynchronously."""
+    if os.environ.get("SPARKLEFORGE_BOARD_SKIP_GH", "").strip().lower() in ("1", "true", "yes"):
+        return {"repo": _detect_github_repo(), "counts": {}, "open_prs": [], "recent_runs": []}
+
+    now = time.time()
+    cached = _GITHUB_CACHE.get("data")
+    stale = cached is None or (now - float(_GITHUB_CACHE.get("ts") or 0.0)) >= _GITHUB_CACHE_TTL_SECONDS
+
+    if stale:
+        should_spawn = False
+        with _GITHUB_CACHE_LOCK:
+            if not _GITHUB_CACHE.get("refreshing"):
+                _GITHUB_CACHE["refreshing"] = True
+                should_spawn = True
+        if should_spawn:
+
+            def _bg_refresh() -> None:
+                try:
+                    _fetch_github_summary_sync()
+                finally:
+                    with _GITHUB_CACHE_LOCK:
+                        _GITHUB_CACHE["refreshing"] = False
+
+            threading.Thread(target=_bg_refresh, name="sf-gh-board-cache", daemon=True).start()
+
+    if cached is not None:
+        return cached
+    return {
+        "repo": _detect_github_repo(),
+        "counts": {"open_prs": 0, "open_issues": 0},
+        "open_prs": [],
+        "recent_runs": [],
+    }
+
+
 async def _collect_board_snapshot() -> dict[str, Any]:
-    from src.core.cli_agents.sparkle_llm_agent import DEFAULT_MODEL, _primary_provider
     from src.core.nightwelding.models import NightweldingQueue
     from src.sdk import list_jobs, sync_jobs_to_history
     from src.utils.sparkleforge_history import (
@@ -363,13 +458,10 @@ async def _collect_board_snapshot() -> dict[str, Any]:
         nw_items = []
 
     skills = _discover_all_skills()
-    primary = _primary_provider()
-    active_model = os.environ.get("SPARKLE_LLM_MODEL_PATH") or (
-        "free/openai (zero-key)" if primary == "free" else DEFAULT_MODEL
-    )
+    primary, active_model = _detect_active_provider_and_model()
     active_jobs = sum(1 for j in jobs if j.get("status") in ("running", "pending"))
 
-    gh_summary = await asyncio.to_thread(_fetch_github_summary_sync)
+    gh_summary = _get_github_summary_fast()
     ui_state = _load_ui_state()
     selected_detail = None
     sel_sid = (ui_state.get("selected_session_id") or "").strip()

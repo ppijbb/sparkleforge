@@ -145,3 +145,32 @@ async def test_mcp_board_session_and_history_tools(monkeypatch, tmp_path):
         assert del_res["success"] is True
         sessions_after = json.loads(await sparkleforge_server.list_sessions())
         assert all(s["session_id"] != sid for s in sessions_after)
+
+
+@pytest.mark.asyncio
+async def test_board_snapshot_is_fast_and_nonblocking(monkeypatch):
+    import sys
+    import time
+
+    from src.core.mcp_servers import sparkleforge_server
+
+    # Even if GitHub refresh is slow (e.g. 2s), board_snapshot must return immediately (<0.5s)
+    # without dragging in heavy cli_agents / onnxruntime imports.
+    def slow_gh():
+        time.sleep(2.0)
+        return {"repo": "ppijbb/sparkleforge", "counts": {"open_prs": 5, "open_issues": 10}, "open_prs": [], "recent_runs": []}
+
+    monkeypatch.delenv("SPARKLEFORGE_BOARD_SKIP_GH", raising=False)
+    monkeypatch.setattr(sparkleforge_server, "_fetch_github_summary_sync", slow_gh)
+    sparkleforge_server._GITHUB_CACHE.update({"ts": 0.0, "data": None, "refreshing": False})
+    sys.modules.pop("src.core.cli_agents.sparkle_llm_agent", None)
+
+    t0 = time.perf_counter()
+    res = await sparkleforge_server.board_snapshot()
+    elapsed = time.perf_counter() - t0
+
+    assert elapsed < 0.8, f"board_snapshot blocked for {elapsed:.2f}s"
+    assert "workers" in res["structuredContent"]
+    assert "src.core.cli_agents.sparkle_llm_agent" not in sys.modules
+    html = sparkleforge_server.get_board_resource()
+    assert "Reconnecting to local MCP server" in html
