@@ -220,7 +220,8 @@ def _discover_all_skills() -> list[dict[str, Any]]:
         has_shared = share_path.is_dir() and any(share_path.iterdir())
     except OSError:
         has_shared = True
-    if not has_shared and _skill_share_backend.__module__ == __name__ and not hasattr(_skill_share_backend, "_mock_name"):
+    backend_inst = _skill_share_backend()
+    if not has_shared and getattr(backend_inst, "is_mock", False):
         return skills
 
     try:
