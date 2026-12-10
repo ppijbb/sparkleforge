@@ -290,6 +290,11 @@ async def generate_daily_report(project_root: Path) -> Dict[str, Any]:
     engine_bench = load_engine_bench(reports_dir)
     engine_summary = engine_health(engine_bench)
 
+    # Penalize hollow/reopened auto-fix merges as negative momentum in strict_score.
+    hollow_fixes = int((github_metrics or {}).get("hollow_fixes") or 0)
+    if strict_score is not None and hollow_fixes > 0:
+        strict_score = max(0.0, strict_score - hollow_fixes * 15.0)
+
     # Fetch recent diffs
     changes = get_recent_changes()
     

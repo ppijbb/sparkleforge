@@ -25,8 +25,12 @@ logger = logging.getLogger(__name__)
 ENGINE_BENCH_FILE = "engine_bench.json"
 
 # Label groups produced by the auto-fix / Nightwelding workflows.
-_SUCCESS_LABELS = ("auto-fix-merged", "auto-fix-pr-opened", "nightwelding-draft-opened")
+# NOTE: An *open* issue still carrying ``auto-fix-merged`` means auto-fix closed it
+# with a hollow/incomplete patch and a human had to reopen it -- that is a NEGATIVE
+# momentum signal, never a success.
+_SUCCESS_LABELS = ("auto-fix-pr-opened", "nightwelding-draft-opened")
 _FAILURE_LABELS = ("auto-fix-failed", "nightwelding-failed")
+_HOLLOW_FIX_LABELS = ("auto-fix-merged", "needs-follow-up")
 
 # Targets for the headline claim: 50 sub-agents within a 500 MB kernel budget.
 TARGET_AGENTS = 50
@@ -102,7 +106,10 @@ def summarize_github(
 
     success = sum(label_counts.get(label, 0) for label in _SUCCESS_LABELS)
     failure = sum(label_counts.get(label, 0) for label in _FAILURE_LABELS)
-    attempts = success + failure
+    hollow_fixes = sum(label_counts.get(label, 0) for label in _HOLLOW_FIX_LABELS)
+    attempts = success + failure + hollow_fixes
+    # Hollow/reopened auto-fix merges actively hurt momentum (2x negative weight).
+    net_momentum_delta = success - failure - (2 * hollow_fixes)
 
     return {
         "open_issues": len(issues),
@@ -121,6 +128,8 @@ def summarize_github(
         "autofix_attempts": attempts,
         "autofix_success": success,
         "autofix_failed": failure,
+        "hollow_fixes": hollow_fixes,
+        "net_autofix_momentum": net_momentum_delta,
         "autofix_success_rate": round(success / attempts * 100.0, 1) if attempts else None,
     }
 
@@ -186,7 +195,7 @@ def render_github_section(gh: dict[str, Any] | None) -> str:
         ("열린 이슈", _fmt(gh["open_issues"], " 건"), f"30일+ {gh['stale_issues_30d']} / 90일+ {gh['stale_issues_90d']} / 최장 {gh['oldest_issue_days']}일"),
         ("열린 PR", _fmt(gh["open_prs"], " 건"), f"14일+ {gh['stale_prs_14d']} / 최장 {gh['oldest_pr_days']}일 / 충돌·BEHIND {gh['conflicting_prs']}"),
         ("머지된 PR", f"{gh['merged_prs_24h']} (24h) / {gh['merged_prs_7d']} (7d)", f"머지까지 중앙값 {_fmt(gh['median_hours_to_merge_7d'], ' h')}"),
-        ("auto-fix 성공률", _fmt(gh["autofix_success_rate"], "%"), f"성공 {gh['autofix_success']} / 실패 {gh['autofix_failed']} (열린 이슈 라벨 기준)"),
+        ("auto-fix 성공률", _fmt(gh["autofix_success_rate"], "%"), f"성공 {gh['autofix_success']} / 실패 {gh['autofix_failed']} / 가짜·재오픈 {gh.get('hollow_fixes', 0)} (순 모멘텀 {gh.get('net_autofix_momentum', 0):+d})"),
     ]
     lines = ["## 🗂️ 백로그/처리량 (GitHub)", "", "| 지표 | 수치 | 비고 |", "| :--- | :--- | :--- |"]
     lines += [f"| {a} | {b} | {c} |" for a, b, c in rows]

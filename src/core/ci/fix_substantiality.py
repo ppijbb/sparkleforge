@@ -76,10 +76,13 @@ def compute_scope_overlap(issue_text: str, diff_text: str) -> dict:
     haystack = added_lines(diff_text)
     matched = {s for s in mentioned if s in haystack}
 
+    # For multi-symbol issues (>=5 concrete identifiers/paths), matching only a single
+    # incidental token (e.g. an env var name in a 3-line stub) is not substantial.
+    min_matches = 2 if len(mentioned) >= 5 else 1
     return {
         "mentioned": sorted(mentioned),
         "matched": sorted(matched),
-        "substantial": bool(matched),
+        "substantial": len(matched) >= min_matches,
     }
 
 
@@ -216,14 +219,31 @@ def assess_fix_substantiality(
     if overlap["substantial"] is False:
         # If every changed file was explicitly named in backticks (e.g. a docs rewrite
         # deleting obsolete identifiers mentioned in the issue description), do not
-        # downgrade to non-substantial solely because deleted tokens are absent from added lines.
+        # downgrade solely because deleted tokens are absent from added lines --
+        # but never let a tiny (<=3 line) tweak on a manifest/config file close a
+        # multi-symbol issue.
         backticked = {m.group(1).strip() for m in BACKTICK_SPAN_RE.finditer(issue_text)}
-        explicitly_targeted_files = bool(changed_files) and all(
-            (f in backticked or f.rsplit("/", 1)[-1] in backticked) for f in changed_files
+        explicitly_targeted_files = (
+            bool(changed_files)
+            and changed_lines > 3
+            and all((f in backticked or f.rsplit("/", 1)[-1] in backticked) for f in changed_files)
         )
         if not explicitly_targeted_files:
             substantial = False
-            reason = " (the diff never touches any of the symbols/paths the issue names)"
+            if overlap["matched"]:
+                reason = (
+                    f" (the diff only matched {len(overlap['matched'])} of "
+                    f"{len(overlap['mentioned'])} mentioned symbols/paths)"
+                )
+            else:
+                reason = " (the diff never touches any of the symbols/paths the issue names)"
+
+    if substantial and changed_lines <= 3 and len(overlap["mentioned"]) >= 4:
+        substantial = False
+        reason = (
+            f" (a {changed_lines}-line diff is too small for an issue naming "
+            f"{len(overlap['mentioned'])} concrete symbols/paths)"
+        )
 
     return SubstantialityVerdict(substantial=substantial, reason=reason, unchecked=unchecked)
 

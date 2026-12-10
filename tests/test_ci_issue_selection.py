@@ -42,3 +42,18 @@ def test_returns_first_eligible_issue_in_order():
 def test_no_eligible_issue_returns_none():
     issues = [{"number": 1, "labels": [{"name": "auto-fix-failed"}]}]
     assert select_fixable_issue(issues, []) is None
+
+
+def test_skips_no_auto_fix_and_reads_epic_title_and_body():
+    issues = [
+        {"number": 2134, "title": "epic: migrate execution kernel to Rust", "body": "Phase 1-5", "labels": []},
+        {
+            "number": 2172,
+            "title": "feat(ui-ux): unified tracking parent",
+            "body": "## Tracked Sub-Issues\n- [ ] #2173\n- [ ] #2174\n",
+            "labels": [],
+        },
+        {"number": 2175, "title": "feat: protected item", "body": "detail", "labels": [{"name": "no-auto-fix"}]},
+        {"number": 2190, "title": "fix: concrete bug in parser", "body": "Fix null check in foo.py", "labels": []},
+    ]
+    assert select_fixable_issue(issues, []) == 2190

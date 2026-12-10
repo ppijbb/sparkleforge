@@ -176,6 +176,48 @@ class TestAssessFixSubstantiality:
         assert verdict.substantial is True
         assert verdict.reason == ""
 
+    def test_three_line_stub_matching_one_of_many_symbols_is_rejected(self):
+        # Regression for #2134: a 3-line edit in src/sdk.py mentioning 1 env var
+        # must not pass substantiality for an issue naming 6+ concrete symbols/paths.
+        issue_text = (
+            "Create `crates/sparkleforge-kernel` in `Cargo.toml`, expose `sparkleforge_kernel` "
+            "via `PyO3`/`maturin`, guard with `SPARKLEFORGE_KERNEL`, and preserve `src/sdk.py`."
+        )
+        diff_text = (
+            "diff --git a/src/sdk.py b/src/sdk.py\n"
+            "+++ b/src/sdk.py\n"
+            "+_KERNEL_MODE = os.getenv('SPARKLEFORGE_KERNEL', 'python')\n"
+        )
+        verdict = assess_fix_substantiality(
+            issue_text=issue_text,
+            diff_text=diff_text,
+            changed_files=["src/sdk.py"],
+            changed_lines=3,
+        )
+        assert verdict.substantial is False
+
+    def test_one_line_manifest_edit_does_not_bypass_scope_overlap(self):
+        # Regression for #2174: a 1-line description edit in package.json must not
+        # close an issue requesting apps/vscode, board_app.html, and parity tests.
+        issue_text = (
+            "Phase K was retracted (`package.json`). Build `apps/vscode`, share `board_app.html`, "
+            "and enforce parity in `live_topology` and `modality_mirror`."
+        )
+        diff_text = (
+            "diff --git a/package.json b/package.json\n"
+            "--- a/package.json\n"
+            "+++ b/package.json\n"
+            '-  "description": "old"\n'
+            '+  "description": "updated"\n'
+        )
+        verdict = assess_fix_substantiality(
+            issue_text=issue_text,
+            diff_text=diff_text,
+            changed_files=["package.json"],
+            changed_lines=2,
+        )
+        assert verdict.substantial is False
+
 
 class TestGatherDiffStats:
     @pytest.fixture

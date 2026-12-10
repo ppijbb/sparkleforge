@@ -15,8 +15,24 @@ from __future__ import annotations
 
 import re
 
-_SKIP_LABELS = {"auto-fix-pr-opened", "auto-fix-merged", "auto-fix-failed"}
+_SKIP_LABELS = {"auto-fix-pr-opened", "auto-fix-merged", "auto-fix-failed", "no-auto-fix"}
 _ISSUE_REF_PATTERN = r"(close[sd]?|fix(e[sd])?|resolve[sd]?) #{number}( |$|[^0-9])"
+_EPIC_TITLE_RE = re.compile(r"^\s*(?:\[?(?:epic|milestone)\]?\s*[:(\[]|(?:epic|milestone)\b\s*[:(])", re.IGNORECASE)
+_SUBISSUE_CHECKLIST_RE = re.compile(r"^\s*-\s*\[[ xX]\]\s*(?:\([^)]+\)\s*)?.*#\d+", re.MULTILINE)
+
+
+def _is_tracking_or_epic_issue(issue: dict) -> bool:
+    """Inspect title and body so umbrella epics/trackers are not grabbed as single-PR fixes."""
+    title = str(issue.get("title") or "")
+    body = str(issue.get("body") or "")
+    if title and _EPIC_TITLE_RE.search(title):
+        return True
+    if body:
+        if len(_SUBISSUE_CHECKLIST_RE.findall(body)) >= 2:
+            return True
+        if re.search(r"^##\s+Tracked Sub-Issues\b", body, re.IGNORECASE | re.MULTILINE):
+            return True
+    return False
 
 
 def _pr_references_issue(pr: dict, issue_number: int) -> bool:
@@ -28,15 +44,17 @@ def _pr_references_issue(pr: dict, issue_number: int) -> bool:
 
 
 def select_fixable_issue(issues: list[dict], open_prs: list[dict]) -> int | None:
-    """issues: [{"number": int, "labels": [{"name": str}, ...]}, ...]
+    """issues: [{"number": int, "title": str, "body": str, "labels": [{"name": str}, ...]}, ...]
     open_prs: [{"headRefName": str, "body": str}, ...]
 
-    First issue (in the given order) with none of the skip labels and no
-    already-open linked fix PR.
+    First eligible atomic issue (in the given order) with none of the skip labels,
+    not an umbrella epic/tracker, and no already-open linked fix PR.
     """
     for issue in issues:
         labels = {label["name"] for label in issue.get("labels", [])}
         if labels & _SKIP_LABELS:
+            continue
+        if _is_tracking_or_epic_issue(issue):
             continue
         number = issue["number"]
         if not any(_pr_references_issue(pr, number) for pr in open_prs):
