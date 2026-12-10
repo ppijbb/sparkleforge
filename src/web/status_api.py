@@ -31,9 +31,11 @@ import os
 import secrets
 
 from starlette.applications import Starlette
+from starlette.background import BackgroundTask
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
+import asyncio
 
 from src.utils.supabase_exporter import (
     SupabaseQueryError,
@@ -51,6 +53,10 @@ from src.sdk import (
     get_job_status as sdk_get_job_status,
     get_report as sdk_get_report,
     submit_job as sdk_submit_job,
+)
+from src.sdk import (
+    cancel_job as sdk_cancel_job,
+    steer_job as sdk_steer_job,
 )
 
 __all__ = ["app", "_tasks"]
@@ -115,6 +121,144 @@ async def task_report(request: Request) -> JSONResponse:
     return JSONResponse(result)
 
 
+async def list_sessions(request: Request) -> JSONResponse:
+    if (err := _check_auth(request)) is not None:
+        return err
+    from src.utils.sparkleforge_history import list_history_sessions
+    try:
+        sessions = list_history_sessions()
+        return JSONResponse({"sessions": sessions})
+    except Exception:
+        return JSONResponse({"sessions": []})
+
+
+async def list_tasks(request: Request) -> JSONResponse:
+    if (err := _check_auth(request)) is not None:
+        return err
+    from src.sdk import list_jobs
+    try:
+        jobs = list_jobs()
+        return JSONResponse({"tasks": jobs})
+    except Exception:
+        return JSONResponse({"tasks": []})
+
+
+async def task_events(request: Request) -> StreamingResponse:
+    if (err := _check_auth(request)) is not None:
+        return err
+    job_id = request.path_params["job_id"]
+    last_event_id = request.headers.get("last-event-id") or request.query_params.get("last_event_id")
+
+    async def event_generator():
+        sent_initial = False
+        # Replay / stream loop
+        while True:
+            try:
+                task = await sdk_get_job_status(job_id)
+            except Exception:
+                yield f"event: error\ndata: {json.dumps({'error': 'task not found'})}\n\n"
+                break
+
+            payload = {
+                "job_id": job_id,
+                "status": task.status,
+                "current_step": task.current_step,
+                "error": task.error,
+            }
+            yield f"event: status\ndata: {json.dumps(payload)}\n\n"
+
+            if task.status in ("completed", "failed", "cancelled"):
+                yield f"event: {task.status}\ndata: {json.dumps(payload)}\n\n"
+                break
+            await asyncio.sleep(1.0)
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
+async def task_steer(request: Request) -> JSONResponse:
+    if (err := _check_auth(request)) is not None:
+        return err
+    job_id = request.path_params["job_id"]
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid JSON body"}, status_code=400)
+    
+    action = body.get("action", "approve")
+    message = body.get("message", "")
+
+    try:
+        success = await sdk_steer_job(job_id, action, message)
+        if not success:
+            return JSONResponse({"error": "failed to steer task"}, status_code=400)
+        return JSONResponse({"status": "steered", "action": action})
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+async def task_cancel(request: Request) -> JSONResponse:
+    if (err := _check_auth(request)) is not None:
+        return err
+    job_id = request.path_params["job_id"]
+    try:
+        success = await sdk_cancel_job(job_id)
+        if not success:
+            return JSONResponse({"error": "task not found or not active"}, status_code=404)
+        return JSONResponse({"status": "cancelled", "job_id": job_id})
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+async def task_artifacts(request: Request) -> JSONResponse:
+    if (err := _check_auth(request)) is not None:
+        return err
+    job_id = request.path_params["job_id"]
+    try:
+        result = await sdk_get_report(job_id)
+        if result is None:
+            task = await sdk_get_job_status(job_id)
+            result = task.result or {}
+        
+        artifacts = []
+        if isinstance(result, dict):
+            if "final_report" in result:
+                artifacts.append({"name": "final_report.md", "type": "report", "content": result["final_report"]})
+            if "report" in result:
+                artifacts.append({"name": "report.md", "type": "report", "content": result["report"]})
+            if "patch" in result:
+                artifacts.append({"name": "changes.patch", "type": "patch", "content": result["patch"]})
+        
+        return JSONResponse({"job_id": job_id, "artifacts": artifacts})
+    except ValueError:
+        return JSONResponse({"error": "task not found"}, status_code=404)
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+import json
+
+async def list_sessions(request: Request) -> JSONResponse:
+    if (err := _check_auth(request)) is not None:
+        return err
+    from src.utils.sparkleforge_history import list_history_sessions
+    try:
+        sessions = list_history_sessions()
+        return JSONResponse({"sessions": sessions})
+    except Exception:
+        return JSONResponse({"sessions": []})
+
+
+async def list_tasks(request: Request) -> JSONResponse:
+    if (err := _check_auth(request)) is not None:
+        return err
+    from src.sdk import list_jobs
+    try:
+        jobs = list_jobs()
+        return JSONResponse({"tasks": jobs})
+    except Exception:
+        return JSONResponse({"tasks": []})
+
+
 def _service_unavailable(detail: str) -> JSONResponse:
     # Generic message on purpose -- doesn't confirm/deny *why* to an
     # unauthenticated caller (config missing vs. a live query failing are
@@ -174,5 +318,11 @@ app = Starlette(
         Route("/tasks", submit_task, methods=["POST"]),
         Route("/tasks/{job_id}/status", task_status),
         Route("/tasks/{job_id}/report", task_report),
+        Route("/sessions", list_sessions),
+        Route("/tasks", list_tasks, methods=["GET"]),
+        Route("/tasks/{job_id}/events", task_events),
+        Route("/tasks/{job_id}/steer", task_steer, methods=["POST"]),
+        Route("/tasks/{job_id}/cancel", task_cancel, methods=["POST"]),
+        Route("/tasks/{job_id}/artifacts", task_artifacts),
     ]
 )
