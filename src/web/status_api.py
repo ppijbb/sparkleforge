@@ -30,6 +30,9 @@ from __future__ import annotations
 import os
 import secrets
 
+import logging
+logger = logging.getLogger(__name__)
+
 from starlette.applications import Starlette
 from starlette.background import BackgroundTask
 from starlette.requests import Request
@@ -193,7 +196,8 @@ async def task_steer(request: Request) -> JSONResponse:
             return JSONResponse({"error": "failed to steer task"}, status_code=400)
         return JSONResponse({"status": "steered", "action": action})
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        logger.error("Error steering task %s: %s", job_id, e, exc_info=True)
+        return JSONResponse({"error": "internal error"}, status_code=500)
 
 
 async def task_cancel(request: Request) -> JSONResponse:
@@ -206,7 +210,8 @@ async def task_cancel(request: Request) -> JSONResponse:
             return JSONResponse({"error": "task not found or not active"}, status_code=404)
         return JSONResponse({"status": "cancelled", "job_id": job_id})
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        logger.error("Error cancelling task %s: %s", job_id, e, exc_info=True)
+        return JSONResponse({"error": "internal error"}, status_code=500)
 
 
 async def task_artifacts(request: Request) -> JSONResponse:
@@ -232,7 +237,8 @@ async def task_artifacts(request: Request) -> JSONResponse:
     except ValueError:
         return JSONResponse({"error": "task not found"}, status_code=404)
     except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+        logger.error("Error querying task artifacts %s: %s", job_id, e, exc_info=True)
+        return JSONResponse({"error": "internal error"}, status_code=500)
 
 
 import json
