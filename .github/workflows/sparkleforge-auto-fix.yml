@@ -174,7 +174,7 @@ jobs:
               CANDIDATE_ISSUE_NUMBER="${{ github.event.issue.number }}"
               gh issue view "$CANDIDATE_ISSUE_NUMBER" \
                 --repo "${{ github.repository }}" \
-                --json number,labels \
+                --json number,title,body,labels \
                 --jq '[.]' > open-issue-candidates.json || { echo "::error::gh issue view failed"; exit 1; }
               fetch_all_prs "${{ github.repository }}"
               uv run sparkleforge ci select-issue \
@@ -197,7 +197,7 @@ jobs:
               else
                 gh issue view "$RAW_ISSUE_NUMBER" \
                   --repo "${{ github.repository }}" \
-                  --json number,labels > open-issue-candidates.json || { echo "::error::gh issue view failed"; exit 1; }
+                  --json number,title,body,labels > open-issue-candidates.json || { echo "::error::gh issue view failed"; exit 1; }
                 fetch_all_prs "${{ github.repository }}"
                 uv run sparkleforge ci select-issue \
                   --issues-file open-issue-candidates.json \
@@ -209,7 +209,7 @@ jobs:
                 --repo "${{ github.repository }}" \
                 --state open \
                 --limit 1000 \
-                --json number,labels > open-issue-candidates.json || { echo "::error::gh issue list failed"; exit 1; }
+                --json number,title,body,labels > open-issue-candidates.json || { echo "::error::gh issue list failed"; exit 1; }
               fetch_all_prs "${{ github.repository }}"
               uv run sparkleforge ci select-issue \
                 --issues-file open-issue-candidates.json \

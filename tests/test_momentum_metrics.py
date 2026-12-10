@@ -43,7 +43,22 @@ def test_summarize_github_backlog_and_throughput():
     assert out["conflicting_prs"] == 1
     assert out["merged_prs_24h"] == 1 and out["merged_prs_7d"] == 2
     assert out["autofix_success"] == 1 and out["autofix_failed"] == 1
+    assert out["hollow_fixes"] == 0
     assert out["autofix_success_rate"] == 50.0
+
+
+def test_open_autofix_merged_issue_counts_as_negative_momentum():
+    issues = [
+        {"createdAt": _iso(5), "labels": [{"name": "auto-fix-merged"}]},
+        {"createdAt": _iso(2), "labels": [{"name": "needs-follow-up"}]},
+    ]
+    out = mm.summarize_github(issues, [], [], now=NOW)
+    assert out["autofix_success"] == 0
+    assert out["hollow_fixes"] == 2
+    assert out["net_autofix_momentum"] == -4
+    assert out["autofix_success_rate"] == 0.0
+    rendered = mm.render_github_section(out)
+    assert "가짜·재오픈 2" in rendered and "-4" in rendered
 
 
 def test_summarize_github_empty_has_no_fake_rate():
