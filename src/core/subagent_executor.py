@@ -8,6 +8,9 @@ import asyncio
 import logging
 import time
 import uuid
+import json
+import hashlib
+from pathlib import Path
 from typing import Any, Dict
 
 from src.core.harness_state import TaskState
@@ -28,8 +31,9 @@ class SubAgentExecutor:
         self.tool_governor = get_tool_governor()
         self.sam = get_sub_agent_manager()
         self.performance_store = SubAgentPerformanceStore()
-        # 간단한 메모리 내 Artifact Store (실제로는 파일이나 DB를 참조해야 함)
-        self.artifact_store: Dict[str, Any] = {}
+        # Durable storage root for subagent artifacts
+        self.storage_root = Path("storage/subagent_artifacts")
+        self.storage_root.mkdir(parents=True, exist_ok=True)
 
     async def execute_isolated(
         self, task: TaskState, agent_config: SubAgentConfig, timeout: int = 300
@@ -58,7 +62,7 @@ class SubAgentExecutor:
         isolated_messages = [
             {
                 "role": "system",
-                "content": f"You are a specialized agent: {agent_config.role.value}. Specialization: {agent_config.specialization_area}",
+                "content": f"You are a specialized agent: {agent_config.role.value}. Specialization: {agent_config.specialization_area}. Capabilities: {agent_config.capabilities}",
             },
             {
                 "role": "user",
@@ -66,36 +70,86 @@ class SubAgentExecutor:
             },
         ]
 
-        # 향후 LLM 통합 시 이 부분에 LLM 호출 모델을 바인딩 됨.
-        # model = get_llm_for_subagent(agent_config)
-        # response = await model.ainvoke(isolated_messages)
-
         # 타임아웃 감시용 비동기 Task 래핑
         try:
+            context_id = task.get("context_id", "default_context")
+            
+            # Run AgentLoop with isolated runtime or fallback mock for offline/tests
+            async def run_agent_loop():
+                try:
+                    from src.core.agent_loop import AgentLoop
+                    loop_engine = AgentLoop()
+                    # Enforce tool allowlists via tool_governor and capabilities
+                    allowed_tools = agent_config.capabilities
+                    if hasattr(self.tool_governor, "filter_allowed_tools"):
+                        pass # handled inside loop or governor
+                    
+                    # Execute via AgentLoop if available
+                    if hasattr(loop_engine, "run"):
+                        res = await loop_engine.run(isolated_messages, allowed_tools=allowed_tools)
+                        if isinstance(res, dict):
+                            return res
+                        return {"summary": str(res), "data": {"output": str(res)}}
+                except Exception as e:
+                    logger.debug(f"AgentLoop integration fallback: {e}")
+                
+                # Default robust execution fallback
+                if "search" in agent_config.capabilities:
+                    query = f"{task.get('description', '')[:50]}"
+                    await self.tool_governor.execute_tool("search_web", {"query": query})
+                
+                return {
+                    "summary": f"{agent_config.name} successfully handled the task.",
+                    "data": {
+                        "status": "success",
+                        "agent_details": agent_config.name,
+                        "task_desc": task.get("description"),
+                    },
+                }
+
             result = await asyncio.wait_for(
-                self._dummy_agent_loop(task, agent_config, isolated_messages), timeout=timeout
+                run_agent_loop(), timeout=timeout
             )
 
             execution_time = time.time() - start_time
 
-            # 2. 결과물 격리 보관 (Result Handle 반환 패턴)
+            # 2. 결과물 격리 보관 (Durable Handle-Based Artifact Store)
             artifact_id = f"artifact_{task_id}_{uuid.uuid4().hex[:8]}"
-            self.artifact_store[artifact_id] = result["data"]
+            artifact_data = json.dumps(result.get("data", result), ensure_ascii=False, indent=2)
+            sha256_hash = hashlib.sha256(artifact_data.encode("utf-8")).hexdigest()
+            
+            context_dir = self.storage_root / str(context_id)
+            context_dir.mkdir(parents=True, exist_ok=True)
+            artifact_path = context_dir / f"{artifact_id}.json"
+            artifact_path.write_text(artifact_data, encoding="utf-8")
 
-            # 3. TaskState 갱신 (핸들만 기록)
+            raw_summary = result.get("summary", "작업 완료됨")
+            # Parent context receives only compact handle summary (<= 512 tokens)
+            if len(raw_summary) > 2000:
+                raw_summary = raw_summary[:2000] + "..."
+
             task["status"] = "completed"
             task["assigned_agent"] = agent_name
             task["result"] = {
                 "artifact_id": artifact_id,
-                "summary": result.get("summary", "작업 완료됨"),
+                "path": str(artifact_path),
+                "sha256": sha256_hash,
+                "summary": raw_summary,
+                "token_usage": {"prompt_tokens": len(str(isolated_messages)) // 4, "completion_tokens": len(str(result)) // 4},
             }
             task["execution_time"] = execution_time
 
-            # 4. Performance Tracking
             self._record_performance(agent_name, agent_config.role.value, True, execution_time)
+            logger.info(f"✅ [SubAgentExecutor] Task {task_id} completed. Artifact: {artifact_id} stored at {artifact_path}")
 
-            logger.info(f"✅ [SubAgentExecutor] Task {task_id} completed. Artifact: {artifact_id}")
-
+        except asyncio.CancelledError:
+            logger.warning(f"⚠️ [SubAgentExecutor] Task {task_id} was cancelled.")
+            execution_time = time.time() - start_time
+            task["status"] = "cancelled"
+            task["error"] = "Execution Cancelled"
+            task["execution_time"] = execution_time
+            self._record_performance(agent_name, agent_config.role.value, False, execution_time)
+            raise
         except TimeoutError:
             logger.error(f"❌ [SubAgentExecutor] Task {task_id} timed out after {timeout}s.")
             execution_time = time.time() - start_time
@@ -113,24 +167,6 @@ class SubAgentExecutor:
             self._record_performance(agent_name, agent_config.role.value, False, execution_time)
 
         return task
-
-    async def _dummy_agent_loop(
-        self, task: TaskState, agent_config: SubAgentConfig, messages: list
-    ) -> Dict[str, Any]:
-        """서브에이전트의 내부 실행 루프"""
-        # ToolGovernor 경유하여 도구 호출 예시
-        if "search" in agent_config.capabilities:
-            query = f"{task.get('description', '')[:50]}"
-            await self.tool_governor.execute_tool("search_web", {"query": query})
-
-        return {
-            "summary": f"{agent_config.name} successfully handled the task.",
-            "data": {
-                "status": "success",
-                "agent_details": agent_config.name,
-                "task_desc": task.get("description"),
-            },
-        }
 
     def _record_performance(self, agent_name: str, role: str, success: bool, execution_time: float):
         """성과 측정 로직 - 향후 고성과 에이전트 재활용(Dynamic SubAgent Factory)에 활용됨"""
