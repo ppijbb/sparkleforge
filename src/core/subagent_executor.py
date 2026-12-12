@@ -9,6 +9,7 @@ import logging
 import time
 import uuid
 import json
+import re
 import hashlib
 from pathlib import Path
 from typing import Any, Dict
@@ -74,6 +75,9 @@ class SubAgentExecutor:
         try:
             context_id = task.get("context_id", "default_context")
             
+            # Sanitize context_id to prevent path traversal (allow only alphanumeric, underscore, hyphen)
+            context_id = re.sub(r'[^a-zA-Z0-9_-]', '_', str(context_id))
+
             # Run AgentLoop with isolated runtime or fallback mock for offline/tests
             async def run_agent_loop():
                 try:
