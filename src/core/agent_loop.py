@@ -108,12 +108,6 @@ Autonomous problem-solving contract:
 - If a tool fails, record the failure, try a different viable tool or approach, and continue.
 - Final output must be the best available answer/result, with assumptions and hard blockers stated briefly.
 """
-        self.mailbox = get_global_mailbox()
-        self.agent_id = getattr(llm_manager, "agent_id", "default_agent")
-        self.context_id = getattr(llm_manager, "context_id", "default_context")
-        self._paused = False
-        self._cancelled = False
-        self.edge_turn_counts: Dict[str, int] = {}
 
     def __init__(
         self,
@@ -125,6 +119,12 @@ Autonomous problem-solving contract:
         from src.core.llm_manager import MultiModelOrchestrator
 
         self.orchestrator = orchestrator or MultiModelOrchestrator()
+        self.mailbox = get_global_mailbox()
+        self.agent_id = getattr(orchestrator, "agent_id", "default_agent")
+        self.context_id = getattr(orchestrator, "context_id", "default_context")
+        self._paused = False
+        self._cancelled = False
+        self.edge_turn_counts: Dict[str, int] = {}
         # PLAN_FIRST (#1340): a coworker session dropped into an unfamiliar
         # repo starts investigating tools before writing anything. Callers
         # opt in per entry point (e.g. the coworker/work path) rather than
@@ -148,45 +148,6 @@ Autonomous problem-solving contract:
         self.mode_controller = ModeController(plan_first=self._plan_first)
         self.method_resolver = MethodResolver(
             handler_registry=self._build_method_resolver_registry()
-
-                # Drain mailbox for directives (steer, pause, resume, cancel)
-                directives = self.mailbox.drain(self.agent_id)
-                for d in directives:
-                    dtype = d.get("type")
-                    payload = d.get("payload")
-                    if dtype == "pause":
-                        self._paused = True
-                        logger.info(f"Agent {self.agent_id} paused via mailbox.")
-                    elif dtype == "resume":
-                        self._paused = False
-                        logger.info(f"Agent {self.agent_id} resumed via mailbox.")
-                    elif dtype == "cancel":
-                        self._cancelled = True
-                        logger.info(f"Agent {self.agent_id} cancelled via mailbox.")
-                    elif dtype == "steer":
-                        if isinstance(payload, str):
-                            messages.append({"role": "system", "content": f"[Steering Directive]: {payload}"})
-                        elif isinstance(payload, dict):
-                            messages.append(payload)
-                        logger.info(f"Agent {self.agent_id} injected steering directive: {payload}")
-
-                if self._cancelled:
-                    logger.warning(f"Agent {self.agent_id} terminating due to cancel directive.")
-                    # Release file leases held by agent if any
-                    try:
-                        from src.core.swarm.blackboard import get_global_blackboard
-                        bb = get_global_blackboard(self.context_id)
-                        bb.release_leases_by_owner(self.agent_id)
-                    except Exception:
-                        pass
-                    break
-
-                while self._paused:
-                    if stop_event and stop_event.is_set():
-                        break
-                    await asyncio.sleep(0.1)
-                    directives = self.mailbox.drain(self.agent_id)
-                    # process directives while paused too
         )
         self.intent_guardrail = None
 
@@ -318,6 +279,51 @@ Autonomous problem-solving contract:
 
             budget.consume()
             logger.info(f"[AgentLoop] Iteration {budget.current_iteration}/{max_iterations}")
+
+            # Drain mailbox for directives (steer, pause, resume, cancel)
+            directives = self.mailbox.drain(self.agent_id)
+            for d in directives:
+                dtype = d.get("type")
+                payload = d.get("payload")
+                if dtype == "pause":
+                    self._paused = True
+                    logger.info(f"Agent {self.agent_id} paused via mailbox.")
+                elif dtype == "resume":
+                    self._paused = False
+                    logger.info(f"Agent {self.agent_id} resumed via mailbox.")
+                elif dtype == "cancel":
+                    self._cancelled = True
+                    logger.info(f"Agent {self.agent_id} cancelled via mailbox.")
+                elif dtype == "steer":
+                    if isinstance(payload, str):
+                        history.append({"role": "system", "content": f"[Steering Directive]: {payload}"})
+                    elif isinstance(payload, dict):
+                        history.append(payload)
+                    logger.info(f"Agent {self.agent_id} injected steering directive: {payload}")
+
+            if self._cancelled:
+                logger.warning(f"Agent {self.agent_id} terminating due to cancel directive.")
+                try:
+                    from src.core.swarm.blackboard import get_global_blackboard
+                    bb = get_global_blackboard(self.context_id)
+                    bb.release_leases_by_owner(self.agent_id)
+                except Exception:
+                    pass
+                return self._build_result(
+                    success=False,
+                    content="Agent terminated due to cancel directive via mailbox.",
+                    iterations=budget.current_iteration,
+                    history=history,
+                    metadata={"cancelled": True},
+                    errors=errors,
+                    error="cancelled",
+                )
+
+            while self._paused:
+                await asyncio.sleep(0.1)
+                directives = self.mailbox.drain(self.agent_id)
+                # process directives while paused too
+
             self._apply_mode_to_messages(history)
             await self._guard_intent(history)
             ask_user_result = await self._oversee_iteration(
