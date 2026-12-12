@@ -322,7 +322,17 @@ Autonomous problem-solving contract:
             while self._paused:
                 await asyncio.sleep(0.1)
                 directives = self.mailbox.drain(self.agent_id)
-                # process directives while paused too
+                for d in directives:
+                    dtype = d.get("type")
+                    if dtype == "resume":
+                        self._paused = False
+                        logger.info(f"Agent {self.agent_id} resumed via mailbox while paused.")
+                    elif dtype == "cancel":
+                        self._cancelled = True
+                        self._paused = False
+                        logger.info(f"Agent {self.agent_id} cancelled via mailbox while paused.")
+                if self._cancelled:
+                    break
 
             self._apply_mode_to_messages(history)
             await self._guard_intent(history)
