@@ -19,6 +19,7 @@ HEAT_SOFT_DEADLINE_RATIO = 0.85
 # Repetition/stuck-state guard (issue #807): max consecutive tool calls with
 # identical (tool_name, arguments) before the loop terminates with a
 # stuck_loop reason instead of burning the full iteration budget.
+from src.core.swarm.mailbox import get_global_mailbox
 MAX_STUCK_TOOL_REPEATS = 3
 
 # Maximum number of recent iterations whose tool-call signatures are retained
@@ -118,6 +119,12 @@ Autonomous problem-solving contract:
         from src.core.llm_manager import MultiModelOrchestrator
 
         self.orchestrator = orchestrator or MultiModelOrchestrator()
+        self.mailbox = get_global_mailbox()
+        self.agent_id = getattr(orchestrator, "agent_id", "default_agent")
+        self.context_id = getattr(orchestrator, "context_id", "default_context")
+        self._paused = False
+        self._cancelled = False
+        self.edge_turn_counts: Dict[str, int] = {}
         # PLAN_FIRST (#1340): a coworker session dropped into an unfamiliar
         # repo starts investigating tools before writing anything. Callers
         # opt in per entry point (e.g. the coworker/work path) rather than
@@ -272,6 +279,51 @@ Autonomous problem-solving contract:
 
             budget.consume()
             logger.info(f"[AgentLoop] Iteration {budget.current_iteration}/{max_iterations}")
+
+            # Drain mailbox for directives (steer, pause, resume, cancel)
+            directives = self.mailbox.drain(self.agent_id)
+            for d in directives:
+                dtype = d.get("type")
+                payload = d.get("payload")
+                if dtype == "pause":
+                    self._paused = True
+                    logger.info(f"Agent {self.agent_id} paused via mailbox.")
+                elif dtype == "resume":
+                    self._paused = False
+                    logger.info(f"Agent {self.agent_id} resumed via mailbox.")
+                elif dtype == "cancel":
+                    self._cancelled = True
+                    logger.info(f"Agent {self.agent_id} cancelled via mailbox.")
+                elif dtype == "steer":
+                    if isinstance(payload, str):
+                        history.append({"role": "system", "content": f"[Steering Directive]: {payload}"})
+                    elif isinstance(payload, dict):
+                        history.append(payload)
+                    logger.info(f"Agent {self.agent_id} injected steering directive: {payload}")
+
+            if self._cancelled:
+                logger.warning(f"Agent {self.agent_id} terminating due to cancel directive.")
+                try:
+                    from src.core.swarm.blackboard import get_global_blackboard
+                    bb = get_global_blackboard(self.context_id)
+                    bb.release_leases_by_owner(self.agent_id)
+                except Exception:
+                    pass
+                return self._build_result(
+                    success=False,
+                    content="Agent terminated due to cancel directive via mailbox.",
+                    iterations=budget.current_iteration,
+                    history=history,
+                    metadata={"cancelled": True},
+                    errors=errors,
+                    error="cancelled",
+                )
+
+            while self._paused:
+                await asyncio.sleep(0.1)
+                directives = self.mailbox.drain(self.agent_id)
+                # process directives while paused too
+
             self._apply_mode_to_messages(history)
             await self._guard_intent(history)
             ask_user_result = await self._oversee_iteration(
