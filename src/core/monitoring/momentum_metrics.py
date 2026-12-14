@@ -25,9 +25,8 @@ logger = logging.getLogger(__name__)
 ENGINE_BENCH_FILE = "engine_bench.json"
 
 # Label groups produced by the auto-fix / Nightwelding workflows.
-# NOTE: An *open* issue still carrying ``auto-fix-merged`` means auto-fix closed it
-# with a hollow/incomplete patch and a human had to reopen it -- that is a NEGATIVE
-# momentum signal, never a success.
+# NOTE: Open issues carrying ``auto-fix-merged`` indicate incomplete patches requiring 
+# human reopening, representing a negative momentum signal rather than a successful fix.
 _SUCCESS_LABELS = ("auto-fix-pr-opened", "nightwelding-draft-opened")
 _FAILURE_LABELS = ("auto-fix-failed", "nightwelding-failed")
 _HOLLOW_FIX_LABELS = ("auto-fix-merged", "needs-follow-up")
