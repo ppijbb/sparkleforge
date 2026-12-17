@@ -31,6 +31,137 @@ def route_after_verify_plan(state: ResearchState) -> str:
     return "planning_agent"
 
 
+async def run_slm_dag_pipeline(state: ResearchState) -> ResearchState:
+    """Deterministic 4-stage SLM DAG micro-harness pipeline for flash-lite / small models:
+    AST_LOCALIZE -> REPRODUCE_TEST -> SURGICAL_PATCH -> HARD_VERIFY.
+    Enforces strict turn counts (<= 8 LLM calls) and search-replace edit grammar.
+    """
+    import os
+    import subprocess
+    from src.core.llm_manager import get_llm_orchestrator, TaskType
+
+    logger.info("[SLM_DAG] Starting deterministic 4-stage micro-harness pipeline")
+    orchestrator = get_llm_orchestrator()
+    query = state.get("user_query") or state.get("workflow", {}).get("user_query", "")
+    
+    stages = ["AST_LOCALIZE", "REPRODUCE_TEST", "SURGICAL_PATCH", "HARD_VERIFY"]
+    state["slm_dag_history"] = []
+    total_llm_calls = 0
+
+    stage_context = f"User Request / Issue: {query}\n"
+
+    for stage in stages:
+        if total_llm_calls >= 8:
+            logger.warning("[SLM_DAG] Bounded turn limit (8 LLM calls) reached. Terminating pipeline.")
+            break
+
+        logger.info(f"[SLM_DAG] Entering stage: {stage}")
+        stage_prompt = (
+            f"You are executing stage '{stage}' in a deterministic 4-stage coding harness.\n"
+            f"Context so far:\n{stage_context}\n\n"
+            f"Provide precise output or actions for this stage. If performing edits, use SEARCH/REPLACE blocks."
+        )
+
+        try:
+            response = await orchestrator.generate(
+                prompt=stage_prompt,
+                task_type=TaskType.GENERATION,
+                max_tokens=1024,
+            )
+            total_llm_calls += 1
+            content = response.get("content", "") if isinstance(response, dict) else str(response)
+        except Exception as e:
+            logger.error(f"[SLM_DAG] Stage {stage} LLM call failed: {e}")
+            content = f"Error in {stage}: {e}"
+
+        state["slm_dag_history"].append({"stage": stage, "output": content})
+        stage_context += f"\n--- Stage {stage} Output ---\n{content}\n"
+
+        # Deterministic validation / side-effects per stage
+        if stage == "REPRODUCE_TEST":
+            # Run pytest or check test runner
+            try:
+                proc = subprocess.run(["pytest", "-v"], capture_output=True, text=True, timeout=30)
+                stage_context += f"\n[Test Run Output]:\n{proc.stdout[-1000:]}\n"
+            except Exception as ex:
+                logger.debug(f"[SLM_DAG] Test execution skipped or failed: {ex}")
+
+        elif stage == "SURGICAL_PATCH":
+            # Parse search-replace blocks and apply to files if present
+            import re
+            pattern = r"<<<<<<< SEARCH\n(.*?)\n=======\n(.*?)\n>>>>>>> REPLACE"
+            matches = re.findall(pattern, content, re.DOTALL)
+            for search_block, replace_block in matches:
+                # Find files or attempt direct patching in workspace
+                for root, dirs, files in os.walk("."):
+                    for file in files:
+                        if file.endswith((".py", ".js", ".md", ".yaml", ".json")):
+                            fpath = os.path.join(root, file)
+                            try:
+                                with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                                    text = f.read()
+                                if search_block in text:
+                                    new_text = text.replace(search_block, replace_block, 1)
+                                    with open(fpath, "w", encoding="utf-8") as f:
+                                        f.write(new_text)
+                                    logger.info(f"[SLM_DAG] Applied patch to {fpath}")
+                                    break
+                            except Exception:
+                                pass
+
+        elif stage == "HARD_VERIFY":
+            # Final verification pass
+            try:
+                proc = subprocess.run(["pytest"], capture_output=True, text=True, timeout=60)
+                success = (proc.returncode == 0)
+                state["slm_dag_verified"] = success
+                logger.info(f"[SLM_DAG] Hard verify test result exit code: {proc.returncode}")
+            except Exception as ex:
+                logger.warning(f"[SLM_DAG] Hard verify check failed: {ex}")
+                state["slm_dag_verified"] = False
+
+    state["final_output"] = stage_context
+    state["should_continue"] = False
+    return state
+
+
+def create_slm_dag_graph(checkpointer: BaseCheckpointSaver | None = None):
+    """Creates a deterministic 4-stage SLM DAG graph for flash-lite / small models."""
+    workflow = StateGraph(ResearchState)
+
+    async def analyze_node(state: ResearchState) -> ResearchState:
+        state["current_step"] = "ast_localize"
+        return state
+
+    async def reproduce_node(state: ResearchState) -> ResearchState:
+        state["current_step"] = "reproduce_test"
+        return state
+
+    async def patch_node(state: ResearchState) -> ResearchState:
+        state["current_step"] = "surgical_patch"
+        return state
+
+    async def verify_node(state: ResearchState) -> ResearchState:
+        state["current_step"] = "hard_verify"
+        return state
+
+    async def full_pipeline_node(state: ResearchState) -> ResearchState:
+        return await run_slm_dag_pipeline(state)
+
+    workflow.add_node("ast_localize", analyze_node)
+    workflow.add_node("reproduce_test", reproduce_node)
+    workflow.add_node("surgical_patch", patch_node)
+    workflow.add_node("hard_verify", verify_node)
+    workflow.add_node("slm_dag_runner", full_pipeline_node)
+
+    workflow.set_entry_point("slm_dag_runner")
+    workflow.add_edge("slm_dag_runner", END)
+
+    return workflow.compile(
+        checkpointer=checkpointer or build_sqlite_checkpointer(DEFAULT_CHECKPOINT_DB_PATH)
+    )
+
+
 def create_orchestrator_graph(
     creativity_agent,
     context_manager,
@@ -44,6 +175,11 @@ def create_orchestrator_graph(
 ):
     """Orchestrator LangGraph 워크플로우 구축."""
     # 노드 초기화
+    import os
+    model_name = os.environ.get("SPARKLEFORGE_MODEL", os.environ.get("LLM_MODEL", "")).lower()
+    if any(kw in model_name for kw in ["flash-lite", "small-oss", "free", "8b", "14b", "32b"]):
+        return create_slm_dag_graph(checkpointer)
+
     analysis = AnalysisNode(creativity_agent, context_manager, streaming_manager, hybrid_storage)
     planning = PlanningNode(
         context_manager, context_loader, research_depth, hybrid_storage, streaming_manager

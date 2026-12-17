@@ -79,6 +79,12 @@ class AgentHarness:
         workflow = StateGraph(HarnessState)
 
         # 노드 추가
+        if self.mode_controller.is_slm_dag():
+            workflow.add_node("slm_dag_pipeline", self._node_slm_dag_pipeline)
+            workflow.set_entry_point("slm_dag_pipeline")
+            workflow.add_edge("slm_dag_pipeline", END)
+            return workflow.compile(checkpointer=self.memory)
+
         workflow.add_node("classify", self._node_classify)
         workflow.add_node("single_agent", self._node_single_agent)
         workflow.add_node("planner", self._node_planner)
@@ -128,6 +134,36 @@ class AgentHarness:
         return workflow.compile(checkpointer=self.memory)
 
     # --- Nodes ---
+
+    async def _node_slm_dag_pipeline(self, state: HarnessState) -> Dict[str, Any]:
+        """[Node] Deterministic 4-stage SLM DAG micro-harness pipeline."""
+        logger.info("[Harness] SLM DAG Pipeline Node (flash-lite / small model mode)")
+        query = state["workflow"]["user_query"]
+        
+        stages = ["AST_LOCALIZE", "REPRODUCE_TEST", "SURGICAL_PATCH", "HARD_VERIFY"]
+        pipeline_log = []
+        context_str = f"Task: {query}\n"
+        llm_calls = 0
+
+        for stage in stages:
+            if llm_calls >= 8:
+                break
+            prompt = f"Stage {stage} for task: {query}\nPrevious history:\n{context_str}"
+            result = await self.orchestrator.generate(
+                prompt=prompt,
+                task_type=TaskType.GENERATION,
+                max_tokens=1024,
+            )
+            llm_calls += 1
+            output = result.get("content", "") if isinstance(result, dict) else str(result)
+            pipeline_log.append({"stage": stage, "output": output})
+            context_str += f"\n[{stage}]: {output}\n"
+
+        state["workflow"]["phase"] = "synthesize"
+        state["workflow"]["final_output"] = context_str
+        state["workflow"]["slm_dag_pipeline_log"] = pipeline_log
+        state["meta"]["total_tokens_used"] = state["meta"].get("total_tokens_used", 0) + (llm_calls * 300)
+        return state
 
     async def _node_classify(self, state: HarnessState) -> Dict[str, Any]:
         """[Node] 입력 분류 및 파이프라인 판단"""

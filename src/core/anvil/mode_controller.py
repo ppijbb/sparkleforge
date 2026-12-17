@@ -13,6 +13,7 @@ class ExecutionMode(Enum):
     AUTONOMOUS = "autonomous"  # 사람 개입 없이 자율 실행
     HITL_COLLABORATIVE = "hitl_collaborative"  # 단계별 사용자 협업 실행
     PLAN_FIRST = "plan_first"  # 계획 승인 전까지 쓰기 액션 차단
+    SLM_DAG = "slm_dag"  # Deterministic DAG micro-harness for flash-lite / small open models
 
 
 @dataclass
@@ -51,6 +52,14 @@ class ModeController:
         self.mode = initial_mode
         self.failure_threshold = max(1, failure_threshold)
         self.recovery_threshold = max(1, recovery_threshold)
+        
+        # Auto-detect if active model tier or environment indicates small/flash-lite/free model
+        import os
+        model_name = os.environ.get("SPARKLEFORGE_MODEL", os.environ.get("LLM_MODEL", "")).lower()
+        if any(keyword in model_name for keyword in ["flash-lite", "small-oss", "free", "8b", "14b", "32b"]):
+            logger.info(f"[ModeController] Auto-selecting SLM_DAG mode for model tier: {model_name}")
+            self.mode = ExecutionMode.SLM_DAG
+
         self.transitions: List[ModeTransition] = []
         self._consecutive_failures = 0
         self._consecutive_successes = 0
@@ -162,6 +171,9 @@ class ModeController:
 
     def is_hitl_collaborative(self) -> bool:
         return self.mode == ExecutionMode.HITL_COLLABORATIVE
+
+    def is_slm_dag(self) -> bool:
+        return self.mode == ExecutionMode.SLM_DAG
 
     def summary(self) -> Dict[str, object]:
         return {
