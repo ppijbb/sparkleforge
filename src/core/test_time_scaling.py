@@ -119,6 +119,96 @@ class FusionResult(BaseModel):
         arbitrary_types_allowed = True
 
 
+class BestOfNRunner:
+    """Best-of-N Parallel Rollout with Deterministic Hard Verification and PDR (Parallel-Distill-Refine)."""
+
+    def __init__(
+        self,
+        num_rollouts: int = 3,
+        verifier_fn: Callable[[str], bool] | None = None,
+        pdr_synthesizer: Callable[[List[Dict[str, Any]]], str] | None = None,
+    ):
+        self.num_rollouts = num_rollouts
+        self.verifier_fn = verifier_fn
+        self.pdr_synthesizer = pdr_synthesizer
+
+    async def run_candidates(
+        self,
+        prompt: str,
+        generator_fn: Callable[[int, RolloutConfig], Any],
+        configs: List[RolloutConfig] | None = None,
+    ) -> Dict[str, Any]:
+        """Generate N candidate patches/solutions in parallel and evaluate via deterministic verifier."""
+        if configs is None:
+            configs = [
+                RolloutConfig(rollout_id=f"candidate_{i+1}", temperature=0.2 + 0.3 * i, seed=42 + i)
+                for i in range(self.num_rollouts)
+            ]
+
+        async def generate_single(idx: int, cfg: RolloutConfig):
+            try:
+                res = await generator_fn(idx, cfg)
+                output = res.get("content", "") if isinstance(res, dict) else str(res)
+                passed = self.verifier_fn(output) if self.verifier_fn else True
+                return {
+                    "rollout_id": cfg.rollout_id,
+                    "output": output,
+                    "passed": passed,
+                    "config": cfg,
+                }
+            except Exception as e:
+                return {
+                    "rollout_id": cfg.rollout_id,
+                    "output": "",
+                    "passed": False,
+                    "error": str(e),
+                    "config": cfg,
+                }
+
+        tasks = [generate_single(i, cfg) for i, cfg in enumerate(configs)]
+        results = await asyncio.gather(*tasks)
+
+        # Check for any fully passing candidate
+        passing_candidates = [r for r in results if r["passed"]]
+        if passing_candidates:
+            best = passing_candidates[0]
+            return {
+                "success": True,
+                "selected_output": best["output"],
+                "method": "best_of_n",
+                "candidates": results,
+            }
+
+        # If no single candidate passes 100%, run Parallel-Distill-Refine (PDR)
+        logger.info("No candidate passed all tests directly. Triggering Parallel-Distill-Refine (PDR) synthesis.")
+        synthesized_output = ""
+        if self.pdr_synthesizer:
+            try:
+                res = self.pdr_synthesizer(results)
+                synthesized_output = res.get("content", "") if isinstance(res, dict) else str(res)
+            except Exception as e:
+                logger.error(f"PDR synthesizer failed: {e}")
+        
+        if not synthesized_output:
+            # Fallback combination of outputs
+            synthesized_output = "\n# --- PDR Combined Patch ---\n" + "\n".join(
+                [f"# Candidate {r['rollout_id']}:\n{r['output']}" for r in results if r["output"]]
+            )
+
+        final_passed = self.verifier_fn(synthesized_output) if self.verifier_fn else True
+
+        return {
+            "success": final_passed,
+            "selected_output": synthesized_output,
+            "method": "parallel_distill_refine",
+            "candidates": results,
+        }
+
+
+def get_best_of_n_runner(num_rollouts: int = 3, verifier_fn: Callable[[str], bool] | None = None, pdr_synthesizer: Callable | None = None) -> BestOfNRunner:
+    return BestOfNRunner(num_rollouts=num_rollouts, verifier_fn=verifier_fn, pdr_synthesizer=pdr_synthesizer)
+
+
 class ParallelRolloutExecutor:
     """병렬 Rollout 실행기.
 
