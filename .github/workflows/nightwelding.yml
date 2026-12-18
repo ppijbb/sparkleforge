@@ -80,7 +80,7 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           NIGHTWELDING_BASE_BRANCH: ${{ env.NIGHTWELDING_BASE_BRANCH }}
           NIGHTSHIFT_BASE_BRANCH: ${{ env.NIGHTWELDING_BASE_BRANCH }}
-          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY || secrets.GEMINI_API_KEY }}
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY != '' && secrets.GOOGLE_API_KEY || secrets.GEMINI_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           SPARKLE_LLM_PRIMARY: ${{ vars.SPARKLE_LLM_PRIMARY || 'google' }}
