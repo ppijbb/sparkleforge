@@ -25,6 +25,7 @@ class ProvenanceLinker:
         default_ts = int(time.time())
         
         source_map = {}
+        raw_sources_exist = bool(sources)
         for s in sources:
             if isinstance(s, dict):
                 sid = s.get("id", s.get("source_id", "src_1"))
@@ -34,29 +35,34 @@ class ProvenanceLinker:
             else:
                 source_map[str(s)] = {"value": str(s), "timestamp": default_ts}
 
-        if not source_map:
-            source_map["default_src"] = {"value": "", "timestamp": default_ts}
-
         lines = text.split("\n")
         processed_lines = []
         claims_data = []
 
         for line in lines:
             stripped = line.strip()
-            if any(char.isdigit() for char in line) and not stripped.startswith("#") and not stripped.startswith("-") and len(stripped) > 3:
+            if raw_sources_exist and any(char.isdigit() for char in line) and not stripped.startswith("#") and not stripped.startswith("-") and len(stripped) > 3:
                 numbers = re.findall(r'\b\d+(?:\.\d+)?\b', line)
-                claims_data.append((line, numbers))
                 matched_source = None
+                matched_num = None
                 for sid, info in source_map.items():
-                    if any(num in str(info["value"]) for num in numbers):
-                        matched_source = sid
+                    val_str = str(info["value"])
+                    val_numbers = re.findall(r'\b\d+(?:\.\d+)?\b', val_str)
+                    for num in numbers:
+                        if num in val_numbers:
+                            matched_source = sid
+                            matched_num = num
+                            break
+                    if matched_source:
                         break
-                if not matched_source:
-                    matched_source = list(source_map.keys())[0]
-                
-                ts = source_map[matched_source]["timestamp"]
-                annotated = f"{line} [VERIFIED: {matched_source}@{ts}]"
-                processed_lines.append(annotated)
+
+                if matched_source:
+                    claims_data.append((line, {matched_num}, matched_source))
+                    ts = source_map[matched_source]["timestamp"]
+                    annotated = f"{line} [VERIFIED: {matched_source}@{ts}]"
+                    processed_lines.append(annotated)
+                else:
+                    processed_lines.append(line)
             else:
                 processed_lines.append(line)
 
@@ -66,10 +72,12 @@ class ProvenanceLinker:
         if len(claims_data) >= 2:
             # Group by numeric values
             val_groups = {}
-            for line, numbers in claims_data:
+            source_groups_count = set()
+            for line, numbers, sid in claims_data:
+                source_groups_count.add(sid)
                 for n in numbers:
-                    val_groups.setdefault(n, []).append(line)
-            if len(val_groups) > 1:
+                    val_groups.setdefault(n, []).append((line, sid))
+            if len(val_groups) > 1 and len(source_groups_count) > 1:
                 conflicts.append(val_groups)
 
         result_text = "\n".join(processed_lines)
