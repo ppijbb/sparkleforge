@@ -225,8 +225,14 @@ class ReasoningMemoryBank:
             failed = False
             for assertion in mem.canary_assertions:
                 # 1. 파일 경로 확인 (예: 경로가 존재하지 않는 경우)
-                if assertion.startswith("/") or assertion.startswith("./") or "." in assertion and not assertion.startswith("CLI_FLAG:") and not assertion.startswith("AST:"):
-                    if not os.path.exists(assertion):
+                if (assertion.startswith("/") or assertion.startswith("./") or "." in assertion) and not assertion.startswith("CLI_FLAG:") and not assertion.startswith("AST:"):
+                    resolved_path = os.path.abspath(assertion)
+                    workspace_root = os.path.abspath(os.getcwd())
+                    # Path traversal & sandbox check: must be inside workspace root and not contain '..'
+                    if ".." in assertion or not resolved_path.startswith(workspace_root + os.sep) and resolved_path != workspace_root:
+                        failed = True
+                        break
+                    if not os.path.exists(resolved_path):
                         failed = True
                         break
                 # 2. AST 심볼 또는 소스코드 내 출현 확인
