@@ -10,12 +10,32 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict
+import time
 
 from src.core.harness_state import HarnessState
 
 logger = logging.getLogger(__name__)
 
 
+class ProvenanceLinker:
+    """Claim-level provenance graph and contradiction detector."""
+
+    def process(self, text: str, state: HarnessState) -> str:
+        # Extract any sources or context from state if available
+        sources = state.get("sources", []) or state.get("workflow", {}).get("sources", [])
+        # Fallback timestamp or source id
+        default_ts = int(time.time())
+        
+        # Find numeric/factual claims or sentences containing numbers/stats
+        lines = text.split("\n")
+        processed_lines = []
+        
+        # Simple claim collection to check for contradictions
+        claims_data = [] # list of (numeric_value, line_idx, original_line)
+
+        for line in lines:
+            # Check if line looks like a factual/numeric claim
+            if any(char.isdigit() for char in line) and not line.strip().startswith("#") and not line.strip().startswith("
 class GeneratorAgent:
     """최종 결과물 생성 및 종합 에이전트"""
 
