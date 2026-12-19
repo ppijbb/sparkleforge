@@ -36,8 +36,8 @@ logger = logging.getLogger(__name__)
 st.set_page_config(
     page_title="SparkleForge",
     page_icon="⚒️",
-    layout="centered" if st.query_params.get("mobile") == "true" else "wide",
-    initial_sidebar_state="collapsed" if st.query_params.get("mobile") == "true" else "expanded",
+    layout="wide",
+    initial_sidebar_state="expanded",
 )
 
 # Mobile Viewport & PWA Responsive Touch Optimization Injector
