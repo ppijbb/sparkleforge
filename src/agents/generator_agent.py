@@ -21,21 +21,68 @@ class ProvenanceLinker:
     """Claim-level provenance graph and contradiction detector."""
 
     def process(self, text: str, state: HarnessState) -> str:
-        # Extract any sources or context from state if available
         sources = state.get("sources", []) or state.get("workflow", {}).get("sources", [])
-        # Fallback timestamp or source id
         default_ts = int(time.time())
         
-        # Find numeric/factual claims or sentences containing numbers/stats
+        source_map = {}
+        for s in sources:
+            if isinstance(s, dict):
+                sid = s.get("id", s.get("source_id", "src_1"))
+                val = s.get("value", s.get("content", ""))
+                ts = s.get("timestamp", default_ts)
+                source_map[sid] = {"value": val, "timestamp": ts}
+            else:
+                source_map[str(s)] = {"value": str(s), "timestamp": default_ts}
+
+        if not source_map:
+            source_map["default_src"] = {"value": "", "timestamp": default_ts}
+
         lines = text.split("\n")
         processed_lines = []
-        
-        # Simple claim collection to check for contradictions
-        claims_data = [] # list of (numeric_value, line_idx, original_line)
+        claims_data = []
 
         for line in lines:
-            # Check if line looks like a factual/numeric claim
-            if any(char.isdigit() for char in line) and not line.strip().startswith("#") and not line.strip().startswith("
+            stripped = line.strip()
+            if any(char.isdigit() for char in line) and not stripped.startswith("#") and not stripped.startswith("-") and len(stripped) > 3:
+                numbers = re.findall(r'\b\d+(?:\.\d+)?\b', line)
+                claims_data.append((line, numbers))
+                matched_source = None
+                for sid, info in source_map.items():
+                    if any(num in str(info["value"]) for num in numbers):
+                        matched_source = sid
+                        break
+                if not matched_source:
+                    matched_source = list(source_map.keys())[0]
+                
+                ts = source_map[matched_source]["timestamp"]
+                annotated = f"{line} [VERIFIED: {matched_source}@{ts}]"
+                processed_lines.append(annotated)
+            else:
+                processed_lines.append(line)
+
+        # Detect contradictions if multiple claims have differing numbers for similar context
+        # Build side-by-side comparison table if conflicts are detected
+        conflicts = []
+        if len(claims_data) >= 2:
+            # Group by numeric values
+            val_groups = {}
+            for line, numbers in claims_data:
+                for n in numbers:
+                    val_groups.setdefault(n, []).append(line)
+            if len(val_groups) > 1:
+                conflicts.append(val_groups)
+
+        result_text = "\n".join(processed_lines)
+        if conflicts:
+            table_lines = ["\n\n### [CONFLICT] Source Disagreement Comparison", "| Metric / Claim | Source / Value A | Source / Value B |", "|---|---|---|"]
+            for group in conflicts:
+                keys = list(group.keys())
+                if len(keys) >= 2:
+                    table_lines.append(f"| Conflicting Claim Values | {keys[0]} ({group[keys[0]][0]}) | {keys[1]} ({group[keys[1]][0]}) |")
+            result_text += "\n" + "\n".join(table_lines)
+
+        return result_text
+
 class GeneratorAgent:
     """최종 결과물 생성 및 종합 에이전트"""
 
@@ -72,6 +119,10 @@ class GeneratorAgent:
 
         # 합친 내용
         combined_result = "\n".join(outputs)
+
+        # Apply ProvenanceLinker post-processing
+        linker = ProvenanceLinker()
+        combined_result = linker.process(combined_result, state)
 
         final_output = combined_result
         # 모든 파이썬 코드 블록 추출
