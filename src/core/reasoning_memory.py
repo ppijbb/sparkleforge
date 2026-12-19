@@ -10,7 +10,8 @@ import os
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from typing import Any, Dict, List
+import time
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 
@@ -38,6 +39,8 @@ class ReasoningMemoryItem:
     embedding: List[float] = field(default_factory=list)  # 캐시된 임베딩
     usage_count: int = 0  # 검색/사용 횟수
     effectiveness_score: float = 0.5  # 피드백에 기반한 유효성 점수
+    canary_assertions: List[str] = field(default_factory=list)  # 카나리 검증 기준 (파일 경로, AST 심볼, CLI 플래그 등)
+    status: str = "active"  # "active" | "quarantined" | "repaired"
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "ReasoningMemoryItem":
@@ -53,6 +56,8 @@ class ReasoningMemoryItem:
             embedding=data.get("embedding", []),
             usage_count=data.get("usage_count", 0),
             effectiveness_score=data.get("effectiveness_score", 0.5),
+            canary_assertions=data.get("canary_assertions", []),
+            status=data.get("status", "active"),
         )
 
 
@@ -76,6 +81,7 @@ class ReasoningMemoryBank:
 
         self.memories: List[ReasoningMemoryItem] = []
         self._load_memories()
+        self.validate_and_quarantine_skills()
 
     @property
     def provider(self):
@@ -157,8 +163,8 @@ class ReasoningMemoryBank:
         if not self.memories:
             return []
 
-        # 임베딩이 있는 메모리만 필터링
-        valid_memories = [m for m in self.memories if m.embedding]
+        # 임베딩이 있고 active 상태인 메모리만 필터링
+        valid_memories = [m for m in self.memories if m.embedding and m.status == "active"]
 
         if domain_filter:
             valid_memories = [m for m in valid_memories if m.domain == domain_filter]
@@ -206,6 +212,54 @@ class ReasoningMemoryBank:
             "by_status": status_counts,
             "by_domain": domain_counts,
         }
+
+    def validate_and_quarantine_skills(self) -> int:
+        """セ션 시작 시 모든 활성 스킬/메모리의 카나리 어설션을 검증하고, 실패 시 50ms 이내에 격리합니다."""
+        start_time = time.perf_counter()
+        quarantine_count = 0
+
+        for mem in self.memories:
+            if mem.status != "active":
+                continue
+            
+            failed = False
+            for assertion in mem.canary_assertions:
+                # 1. 파일 경로 확인 (예: 경로가 존재하지 않는 경우)
+                if assertion.startswith("/") or assertion.startswith("./") or "." in assertion and not assertion.startswith("CLI_FLAG:") and not assertion.startswith("AST:"):
+                    if not os.path.exists(assertion):
+                        failed = True
+                        break
+                # 2. AST 심볼 또는 소스코드 내 출현 확인
+                elif assertion.startswith("AST:"):
+                    symbol = assertion[4:].strip()
+                    # 간단하게 전체 소스 디렉토리에서 심볼 검색 수행 가능 여부 확인
+                    found = False
+                    for root, _, files in os.walk("src"):
+                        for file in files:
+                            if file.endswith(".py"):
+                                full_path = os.path.join(root, file)
+                                try:
+                                    with open(full_path, "r", encoding="utf-8") as f:
+                                        if symbol in f.read():
+                                            found = True
+                                            break
+                                except Exception:
+                                    pass
+                        if found:
+                            break
+                    if not found:
+                        failed = True
+                        break
+            
+            if failed:
+                mem.status = "quarantined"
+                quarantine_count += 1
+                logger.warning(f"Quarantined stale reasoning memory item '{mem.title}' ({mem.memory_id}) due to broken canary assertion.")
+
+        elapsed_ms = (time.perf_counter() - start_time) * 1000
+        if elapsed_ms > 50.0:
+            logger.warning(f"Skill pre-flight validation latency exceeded target: {elapsed_ms:.2f} ms (target <= 50 ms)")
+        return quarantine_count
 
 
 # 전역 인스턴스 (싱글톤)
