@@ -1,6 +1,5 @@
 """SparkleForge repair loop: retries `sparkleforge ci fix-issue` with self-verify/verify-command gating.
 
-from typing import Optional, Dict, Any, List
 1:1 relocation of the "SparkleForge repair loop" bash step from
 .github/workflows/sparkleforge-auto-fix.yml -- preserves its exact semantics,
 including a quirk that looks unintentional but is kept as-is: a failing
