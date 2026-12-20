@@ -81,23 +81,33 @@ class SparkleForgeCLIAgent(BaseCLIAgent):
 
         try:
             stripped = result.output.strip()
-            if self.config.output_format == "json" or stripped.startswith("{"):
-                data = json.loads(stripped)
-                return {
-                    "success": True,
-                    "response": data.get("response", ""),
-                    "confidence": data.get("confidence", 0.8),
-                    "usage": data.get("usage", {}),
-                    "model": data.get("model", "google/gemini-3.5-flash-lite"),
-                }
+            if (self.config.output_format == "json" or self.config.output_format == "text") and stripped.startswith("{") and stripped.endswith("}"):
+                try:
+                    data = json.loads(stripped)
+                    return {
+                        "success": True,
+                        "response": data.get("response", ""),
+                        "confidence": float(data.get("confidence", 0.8)),
+                        "usage": data.get("usage", {}),
+                        "model": data.get("model", "google/gemini-3.5-flash-lite"),
+                    }
+                except json.JSONDecodeError:
+                    pass
 
-            confidence_match = re.search(r"confidence:?\s*([0-9.]+)", stripped, re.IGNORECASE)
-            confidence = float(confidence_match.group(1)) if confidence_match else 0.8
+            confidence_match = re.search(r"confidence[:=]\s*([0-9.]+)%?", stripped, re.IGNORECASE)
+            if confidence_match:
+                val_str = confidence_match.group(1)
+                val = float(val_str)
+                if "%" in confidence_match.group(0) or val > 1.0:
+                    val = val / 100.0
+                confidence = min(val, 1.0)
+            else:
+                confidence = 0.0
 
             return {
                 "success": True,
                 "response": stripped,
-                "confidence": min(confidence, 1.0),
+                "confidence": confidence,
                 "usage": {},
             }
 
