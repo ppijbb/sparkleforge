@@ -14,13 +14,18 @@ import asyncio
 import logging
 from collections import deque
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict
 
 import psutil
 
 logger = logging.getLogger(__name__)
 
+def _utc_now() -> datetime:
+    try:
+        return datetime.now(timezone.utc)
+    except Exception:
+        return datetime.utcnow()
 
 @dataclass
 class SystemMetrics:
@@ -139,7 +144,7 @@ class ConcurrencyManager:
                 cpu_percent=cpu_percent,
                 memory_percent=memory_percent,
                 active_tasks=active_tasks,
-                timestamp=datetime.now(),
+                timestamp=_utc_now(),
             )
 
             self.metrics_history.append(metrics)
@@ -152,7 +157,7 @@ class ConcurrencyManager:
                 cpu_percent=50.0,
                 memory_percent=50.0,
                 active_tasks=self.active_tasks_count,
-                timestamp=datetime.now(),
+                timestamp=_utc_now(),
             )
 
     async def calculate_optimal_concurrency(self) -> int:
@@ -280,7 +285,7 @@ class ConcurrencyManager:
                 "throughput": throughput,
                 "tasks_completed": tasks_completed,
                 "duration": duration,
-                "timestamp": datetime.now(),
+                "timestamp": _utc_now(),
             }
         )
 
