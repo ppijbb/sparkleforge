@@ -12,7 +12,7 @@
     "lint:fix": "eslint src/ --fix",
     "format": "prettier --write src/",
     "build": "webpack --mode production",
-    "install:sparkleforge": "uv sync || pip install -e .",
+    "install:sparkleforge": "uv sync || { echo 'uv sync failed; falling back to pip install -e .'; pip install -e .; }",
     "setup": "npm run install:sparkleforge && npm install"
   },
   "keywords": [

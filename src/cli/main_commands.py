@@ -265,7 +265,11 @@ def _write_cli_output_file(
         return
 
     if fmt == "yaml":
-        import yaml
+        try:
+            import yaml
+        except ImportError:
+            logger.error("PyYAML is not installed. Please install pyyaml or use --format json/markdown.")
+            raise RuntimeError("PyYAML is required for YAML output but is not installed.")
 
         payload = yaml.dump(result, default_flow_style=False, allow_unicode=True)
         dest.write_text(payload, encoding="utf-8")

@@ -164,9 +164,18 @@ install_sparkleforge_cli() {
         return
     fi
     
+    if [ ! -f "pyproject.toml" ]; then
+        print_error "pyproject.toml not found. Please run this script from the repository root."
+        exit 1
+    fi
+    
     if command_exists "uv"; then
-        uv sync
-        print_success "SparkleForge CLI installed via uv"
+        if uv sync; then
+            print_success "SparkleForge CLI installed via uv"
+        else
+            print_warning "uv sync failed. Falling back to pip install -e ."
+            pip install -e .
+        fi
     elif command_exists "pip"; then
         pip install -e .
         print_success "SparkleForge CLI installed via pip"
