@@ -12,6 +12,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
+from src.core.anvil.assumption_synthesizer import AssumptionSynthesizer, AssumptionItem
 
 @dataclass
 class AnvilTask:
@@ -48,6 +49,7 @@ class AnvilWorkflowEngine:
         self.tasks: Dict[str, AnvilTask] = {}
         self.skill_repository = skill_repository
         self.handler_registry: Dict[str, Callable] = handler_registry or {}
+        self.assumption_synthesizer = AssumptionSynthesizer()
         logger.info("[AnvilEngine] Initialized")
 
     def register_handler(self, name: str, handler: Callable) -> None:
@@ -128,7 +130,7 @@ class AnvilWorkflowEngine:
         """DAG를 토폴로지 정렬하고 레벨별로 병렬 실행.
 
         Args:
-            context: 실행 컨텍스트 (공유 상태).
+            context: 실행 컨텍스트 (공유 상태, 'prompt' 및 'autopilot' 포함 가능).
 
         Returns:
             실행 결과 딕셔너리.
@@ -136,6 +138,12 @@ class AnvilWorkflowEngine:
         if not self.tasks:
             logger.warning("[AnvilEngine] No tasks to execute")
             return {"status": "empty", "results": {}}
+
+        # Pre-flight Assumption Synthesis before Planner / DAG execution
+        prompt = context.get("prompt", "Underspecified workflow execution request")
+        autopilot = context.get("autopilot", False)
+        assumptions = self.assumption_synthesizer.process_preflight(prompt, autopilot=autopilot)
+        context["synthesized_assumptions"] = assumptions
 
         try:
             levels = self._topological_sort()
