@@ -12,8 +12,9 @@ from pathlib import Path
 
 try:
     from cdp_use.client import CDPClient
-except ImportError:
+except ModuleNotFoundError:
     # Fallback / mock when cdp_use is not installed in lightweight python envs
+    log("cdp_use not available, using mock CDPClient")
     class CDPClient:
         pass
 
