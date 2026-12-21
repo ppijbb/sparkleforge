@@ -36,3 +36,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           uv run sparkleforge ci issue-digest --repo "${{ github.repository }}"
+
