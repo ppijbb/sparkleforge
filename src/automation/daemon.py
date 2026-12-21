@@ -10,7 +10,12 @@ import urllib.request
 from collections import deque
 from pathlib import Path
 
-from cdp_use.client import CDPClient
+try:
+    from cdp_use.client import CDPClient
+except ImportError:
+    # Fallback / mock when cdp_use is not installed in lightweight python envs
+    class CDPClient:
+        pass
 
 
 def _load_env():
