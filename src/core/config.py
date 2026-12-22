@@ -119,11 +119,11 @@ ServerSpec = StdioServerSpec | HTTPServerSpec
 # is a single edit.
 # 기본 모델 정책: 반드시 low-cost 모델(gemini-3.1-flash-lite-preview, gpt-5-nano 등)이 default로 지정되어야 합니다.
 DEFAULT_COUNCIL_MODELS: List[str] = [
-    "google/gemini-3.1-flash-lite-preview",
-    "openai/gpt-5-nano",
-    "anthropic/claude-haiku-4.5",
+    "google/gemini-3.8-flash",
+    "deepseek/deepseek-v4",
+    "qwen/qwen-2.5-coder-32b-instruct",
 ]
-DEFAULT_CHAIRMAN_MODEL: str = "google/gemini-3.1-flash-lite-preview"
+DEFAULT_CHAIRMAN_MODEL: str = "google/gemini-3.8-flash"
 ALLOWED_MINI_MODELS: tuple[str, ...] = (
     "gpt-4o-mini",
     "gpt-5-nano",
@@ -131,6 +131,9 @@ ALLOWED_MINI_MODELS: tuple[str, ...] = (
     "gpt-6-luna",
     "gemini-3.1-flash-lite-preview",
     "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "deepseek-v4-flash-0731:free",
+    "deepseek/deepseek-v4",
 )
 
 
