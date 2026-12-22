@@ -617,11 +617,11 @@ async def handle_health_command(args):
         active_checks = await health_monitor.run_active_subsystem_checks()
         for name, check in active_checks.items():
             if check["ok"] is True:
-                print(f"[OK] {name}: ok")
+                print(f"✔ {name}: ok")
             elif check["ok"] is None:
-                print(f"[SKIP] {name}: {check['detail']}")
+                print(f"- {name}: {check['detail']}")
             else:
-                print(f"[FAIL] {name}: {check['detail']}")
+                print(f"✘ {name}: {check['detail']}")
 
         if args.detailed:
             # 상세 헬스체크
@@ -632,18 +632,18 @@ async def handle_health_command(args):
             # 간단한 헬스체크
             is_healthy = await health_monitor.quick_health_check()
             if is_healthy:
-                print("[OK] System is healthy")
+                print("✔ System is healthy")
             else:
-                print("[FAIL] System has issues")
+                print("✘ System has issues")
                 return 1
 
         # 샌드박스가 기본적인 명령조차 실행하지 못하면 백엔드가 실질적으로 고장난 것
         if active_checks["sandbox_write"]["ok"] is False:
-            print("[FAIL] Sandbox cannot execute commands")
+            print("✘ Sandbox cannot execute commands")
             return 1
 
     except Exception as e:
-        print(f"[FAIL] Health check failed: {e}")
+        print(f"✘ Health check failed: {e}")
         return 1
     return 0
 

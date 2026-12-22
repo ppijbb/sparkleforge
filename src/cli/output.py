@@ -23,7 +23,7 @@ class SparkleForgeOutput:
 
     def __init__(self, console: Console | None = None):
         """초기화."""
-        self.console = console or Console()
+        self.console = console or Console(force_terminal=False)
 
     def print_success(self, message: str):
         """성공 메시지 출력."""
