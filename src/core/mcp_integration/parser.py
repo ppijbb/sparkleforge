@@ -9,12 +9,12 @@ import json
 import logging
 import os
 import re
-from typing import Any, Dict
+from typing import Any, Dict, List, Tuple
 
 logger = logging.getLogger(__name__)
 
 
-def _parse_json_text(value: str, *, context: str) -> tuple[bool, Any]:
+def _parse_json_text(value: str, *, context: str) -> Tuple[bool, Any]:
     """Parse a JSON string without warning for expected plain-text tool output."""
     try:
         return True, json.loads(value)
@@ -30,10 +30,10 @@ def _parse_json_text(value: str, *, context: str) -> tuple[bool, Any]:
         return False, None
 
 
-def _parse_markdown_link_results(value: str) -> list[dict[str, str]]:
+def _parse_markdown_link_results(value: str) -> List[Dict[str, str]]:
     """Parse simple numbered markdown-link search results from plain text."""
-    results: list[dict[str, str]] = []
-    current_result: dict[str, str] | None = None
+    results: List[Dict[str, str]] = []
+    current_result: Dict[str, str] | None = None
     for line in value.strip().splitlines():
         line = line.strip()
         if not line:
