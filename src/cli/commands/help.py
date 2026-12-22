@@ -10,8 +10,8 @@ logger = logging.getLogger(__name__)
 async def help_command(console: Console):
     """Show help."""
     help_text = """
-[bold cyan]SparkleForge CLI Commands[/bold cyan]
-Usage: sparkleforge run "Future of AI" # Run a research request [+]
+[bold cyan]SparkleForge CLI Commands (Autonomous AI Agent OS)[/bold cyan]
+Usage: sparkleforge run "Future of AI" # Run a research request
 
 [bold]Research:[/bold]
   research <query>              Execute research request
@@ -56,7 +56,7 @@ Usage: sparkleforge run "Future of AI" # Run a research request [+]
   config get <key>              Get configuration value
 
 [bold]Health:[/bold]
-  health                        Run system health check
+  health                        Run system health check (logged at debug level)
 
 [bold]Other:[/bold]
   help                          Show this help
@@ -64,4 +64,4 @@ Usage: sparkleforge run "Future of AI" # Run a research request [+]
   exit / quit                   Exit REPL
 """
 
-    console.print(Panel(help_text.strip(), title="Help", border_style="cyan"))
+    console.print(Panel(help_text.strip(), title="SparkleForge Help", border_style="cyan"))
