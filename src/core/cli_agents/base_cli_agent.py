@@ -206,8 +206,12 @@ class BaseCLIAgent(ABC):
         master_fd, slave_fd = pty.openpty()
         try:
             fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
-        except OSError:
-            pass
+        except Exception:
+            os.close(master_fd)
+            os.close(slave_fd)
+            raise
+
+        process = None
 
         env = {**self.config.env} if self.config.env else {}
         env.update(os.environ)
@@ -222,8 +226,17 @@ class BaseCLIAgent(ABC):
                 env=env,
                 cwd=self.config.working_dir,
             )
+        except BaseException:
+            try:
+                os.close(master_fd)
+            except OSError:
+                pass
+            raise
         finally:
-            os.close(slave_fd)
+            try:
+                os.close(slave_fd)
+            except OSError:
+                pass
 
         async def _drain() -> bytes:
             loop = asyncio.get_event_loop()
