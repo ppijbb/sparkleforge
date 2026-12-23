@@ -1573,7 +1573,7 @@ async def handle_cli_command(args):
 
         except Exception as e:
             logger.error(f"Failed to list CLI agents: {e}")
-            sys.exit(0)
+            return 1
 
     elif args.cli_command == "test":
         agent_name = args.agent_name
@@ -1600,7 +1600,7 @@ async def handle_cli_command(args):
 
         except Exception as e:
             logger.error(f"CLI agent test failed: {e}")
-            sys.exit(0)
+            return 1
 
     elif args.cli_command == "run":
         agent_name = args.agent_name
