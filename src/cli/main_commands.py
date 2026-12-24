@@ -1542,7 +1542,7 @@ async def handle_cli_command(args):
     from src.core.cli_agents.cli_agent_manager import get_cli_agent_manager
     from src.core.researcher_config import initialize_cli_agents
 
-    # CLI 에이전트 초기화
+    # CLI Ʈ ȭ
     if not initialize_cli_agents():
         logger.debug("CLI agents not enabled or failed to initialize")
 
@@ -1563,11 +1563,11 @@ async def handle_cli_command(args):
                     status = (
                         "[OK] Available" if agent_info.get("instance") else "[WARN] Configured"
                     )
-                    logger.info(f"  - {agent_name}: {status}")
+                    print(f"  - {agent_name}: {status}")
                     if agent_info.get("type"):
-                        logger.info(f"    Type: {agent_info['type']}")
+                        print(f"    Type: {agent_info['type']}")
                     if agent_info.get("command"):
-                        logger.info(f"    Command: {agent_info['command']}")
+                        print(f"    Command: {agent_info['command']}")
                 else:
                     logger.info(f"  - {agent_name}: [FAIL] Not configured")
 
