@@ -10,6 +10,7 @@ Adaptive Research Depth.
 import os
 from dataclasses import dataclass, field
 from enum import Enum
+import threading
 
 
 def get_default_session_quota():
@@ -905,6 +906,49 @@ class ResearcherSystemConfig(BaseModel):
 # Global configuration instance - will be loaded from environment
 config = None
 
+class ConfigSession:
+    """Thread-safe context manager for session-scoped configuration and environment variables."""
+    
+    _lock = threading.RLock()
+
+    def __init__(self, env_overrides: Dict[str, str] | None = None, config_overrides: Dict[str, Any] | None = None):
+        self.env_overrides = env_overrides or {}
+        self.config_overrides = config_overrides or {}
+        self._old_env = {}
+        self._old_config_values = {}
+
+    def __enter__(self):
+        with self._lock:
+            for k, v in self.env_overrides.items():
+                self._old_env[k] = os.environ.get(k)
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = str(v)
+            
+            if config is not None and self.config_overrides:
+                for k, v in self.config_overrides.items():
+                    parts = k.split(".")
+                    target = config
+                    for part in parts[:-1]:
+                        target = getattr(target, part)
+                    self._old_config_values[k] = getattr(target, parts[-1])
+                    setattr(target, parts[-1], v)
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        with self._lock:
+            for k, old_val in self._old_env.items():
+                if old_val is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = old_val
+            for k, old_val in self._old_config_values.items():
+                parts = k.split(".")
+                target = config
+                for part in parts[:-1]:
+                    target = getattr(target, part)
+                setattr(target, parts[-1], old_val)
 
 def get_llm_config() -> LLMConfig:
     """Get LLM configuration."""

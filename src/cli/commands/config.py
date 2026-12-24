@@ -132,13 +132,25 @@ async def config_show_command(cli, args: List[str]):
 
 
 async def config_set_command(cli, args: List[str]):
-    """설정 변경 (프로세스 전역 config 객체와 os.environ을 직접 수정 -- 세션 범위 아님)."""
+    """설정 변경 (--all-roles 플래그 지원, os.environ 직접 전역 변조 방지)."""
     if len(args) < 2:
-        cli.console.print("[red]Usage: config set <key> <value>[/red]")
+        cli.console.print("[red]Usage: config set [--all-roles] <key> <value>[/red]")
         return
 
-    raw_key = args[0]
-    value_str = " ".join(args[1:])
+    all_roles = False
+    filtered_args = []
+    for arg in args:
+        if arg in ("--all-roles", "-A"):
+            all_roles = True
+        else:
+            filtered_args.append(arg)
+
+    if len(filtered_args) < 2:
+        cli.console.print("[red]Usage: config set [--all-roles] <key> <value>[/red]")
+        return
+
+    raw_key = filtered_args[0]
+    value_str = " ".join(filtered_args[1:])
     canonical_key = _CONFIG_ALIASES.get(raw_key.lower(), raw_key)
 
     # Check both the raw key and its resolved canonical path -- an alias
@@ -165,7 +177,6 @@ async def config_set_command(cli, args: List[str]):
                 )
             old_val = (cfg.autopilot_mode if hasattr(cfg, "autopilot_mode") else _autopilot_mode_enabled())
             cfg.autopilot_mode = parsed_bool
-            os.environ["SPARKLEFORGE_AUTOPILOT_MODE"] = "true" if parsed_bool else "false"
             return f"[green]✓ {raw_key}: {old_val} -> {parsed_bool}[/green]"
 
         # Handle special key: approval_policy
@@ -178,7 +189,6 @@ async def config_set_command(cli, args: List[str]):
                 )
             old_val = getattr(cfg, "approval_policy", "ask")
             cfg.approval_policy = val_clean
-            os.environ["APPROVAL_POLICY"] = val_clean
             return f"[green]✓ {raw_key}: {old_val} -> {val_clean}[/green]"
 
         # Handle special key: depth preset
@@ -194,7 +204,6 @@ async def config_set_command(cli, args: List[str]):
             research_depth_section = getattr(research_section, "research_depth", None) if research_section else None
             old_val = getattr(research_depth_section, "default_preset", "auto") if research_depth_section else "auto"
             cfg.research.research_depth.default_preset = val_clean
-            os.environ["RESEARCH_DEPTH_PRESET"] = val_clean
             return f"[green]✓ {raw_key}: {old_val} -> {val_clean}[/green]"
 
         # Handle model selection alias
@@ -204,24 +213,24 @@ async def config_set_command(cli, args: List[str]):
             if not new_model:
                 return "[red]❌ Primary model must not be empty[/red]"
             cfg.llm.primary_model = new_model
-            os.environ["LLM_MODEL"] = new_model
-            # Only cascade a role when BOTH its config attribute and its
-            # env var still mirror the old primary -- checking only the
-            # config side let a role whose env var was pinned by hand
-            # (export REASONING_MODEL=...) get clobbered anyway, since
-            # the cfg attribute alone still matched.
-            for role, env_k in (
-                ("planning_model", "PLANNING_MODEL"),
-                ("reasoning_model", "REASONING_MODEL"),
-                ("verification_model", "VERIFICATION_MODEL"),
-                ("generation_model", "GENERATION_MODEL"),
-                ("compression_model", "COMPRESSION_MODEL"),
-            ):
-                cfg_matches = hasattr(cfg.llm, role) and getattr(cfg.llm, role) == old_val
-                env_matches = (env_k not in os.environ) or (os.environ.get(env_k) == old_val)
-                if cfg_matches and env_matches:
-                    setattr(cfg.llm, role, new_model)
-                    os.environ[env_k] = new_model
+            changed_roles = ["primary_model"]
+            if all_roles:
+                for role, env_k in (
+                    ("planning_model", "PLANNING_MODEL"),
+                    ("reasoning_model", "REASONING_MODEL"),
+                    ("verification_model", "VERIFICATION_MODEL"),
+                    ("generation_model", "GENERATION_MODEL"),
+                    ("compression_model", "COMPRESSION_MODEL"),
+                ):
+                    cfg_matches = hasattr(cfg.llm, role) and getattr(cfg.llm, role) == old_val
+                    env_matches = (env_k not in os.environ) or (os.environ.get(env_k) == old_val)
+                    if cfg_matches and env_matches:
+                        setattr(cfg.llm, role, new_model)
+                        changed_roles.append(role)
+                logger.info(f"Explicitly updated all role models to {new_model}: {', '.join(changed_roles)}")
+            else:
+                logger.info(f"Updated primary model to {new_model} (specialized role models preserved).")
+
             return f"[green]✓ {raw_key}: {old_val} -> {new_model}[/green]"
 
         # Dotted path traversal on ResearcherSystemConfig -- mirrors
