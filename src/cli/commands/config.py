@@ -218,7 +218,7 @@ async def config_set_command(cli, args: List[str]):
                 ("compression_model", "COMPRESSION_MODEL"),
             ):
                 cfg_matches = hasattr(cfg.llm, role) and getattr(cfg.llm, role) == old_val
-                env_matches = (env_k not in os.environ) or (os.getenv(env_k) == old_val)
+                env_matches = (env_k not in os.environ) or (os.environ.get(env_k) == old_val)
                 if cfg_matches and env_matches:
                     setattr(cfg.llm, role, new_model)
                     os.environ[env_k] = new_model
