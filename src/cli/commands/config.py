@@ -190,7 +190,9 @@ async def config_set_command(cli, args: List[str]):
                 return f"[red]❌ Invalid research depth: '{value_str}'. Allowed: {allowed_str}[/red]"
             if not hasattr(cfg, "research") or not hasattr(cfg.research, "research_depth"):
                 return "[red]❌ Research depth setting is unavailable right now[/red]"
-            old_val = getattr(cfg.research.research_depth, "default_preset", "auto")
+            research_section = getattr(cfg, "research", None)
+            research_depth_section = getattr(research_section, "research_depth", None) if research_section else None
+            old_val = getattr(research_depth_section, "default_preset", "auto") if research_depth_section else "auto"
             cfg.research.research_depth.default_preset = val_clean
             os.environ["RESEARCH_DEPTH_PRESET"] = val_clean
             return f"[green]✓ {raw_key}: {old_val} -> {val_clean}[/green]"
@@ -216,7 +218,7 @@ async def config_set_command(cli, args: List[str]):
                 ("compression_model", "COMPRESSION_MODEL"),
             ):
                 cfg_matches = hasattr(cfg.llm, role) and getattr(cfg.llm, role) == old_val
-                env_matches = os.getenv(env_k, old_val) == old_val
+                env_matches = (env_k not in os.environ) or (os.getenv(env_k) == old_val)
                 if cfg_matches and env_matches:
                     setattr(cfg.llm, role, new_model)
                     os.environ[env_k] = new_model
