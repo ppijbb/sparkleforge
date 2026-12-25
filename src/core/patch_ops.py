@@ -386,6 +386,40 @@ def _apply_single_patch(diff_text: str, label: str = "", cwd: Path | None = None
 
     Returns (success, error_summary).
     """
+    # Check if this is a new file creation diff (e.g. --- /dev/null and +++ b/...)
+    if re.search(r"^--- /dev/null", diff_text, re.MULTILINE) and re.search(r"^\+\+\+ b/", diff_text, re.MULTILINE):
+        match = re.search(r"^\+\+\+ b/(.+?)\s*$", diff_text, re.MULTILINE)
+        if match:
+            rel_path = match.group(1).strip()
+            repo_root = cwd or Path.cwd()
+            target_path = repo_root / rel_path
+            
+            # Extract added lines from hunks
+            lines = diff_text.splitlines()
+            new_file_lines: list[str] = []
+            in_hunk = False
+            for line in lines:
+                if line.startswith("@@ "):
+                    in_hunk = True
+                    continue
+                if in_hunk:
+                    if line.startswith("+"):
+                        new_file_lines.append(line[1:])
+                    elif line.startswith(" "):
+                        new_file_lines.append(line[1:])
+                    elif line.startswith("\\ No newline at end of file"):
+                        pass
+            
+            if new_file_lines or not any(line.startswith("+") or line.startswith("-") for line in lines if not line.startswith("@@")):
+                try:
+                    target_path.parent.mkdir(parents=True, exist_ok=True)
+                    target_path.write_text("\n".join(new_file_lines) + ("\n" if new_file_lines else ""), encoding="utf-8")
+                    run(["git", "add", rel_path], cwd=repo_root)
+                    print(f"[{label}][new-file fallback] successfully created {rel_path}.", file=sys.stderr)
+                    return True, ""
+                except Exception as e:
+                    print(f"[{label}][new-file fallback] failed: {e}", file=sys.stderr)
+
     # Write to a temp file, inside `cwd` so a relative git-apply target resolves.
     tmp = (cwd or Path.cwd()) / "sparkleforge-single.patch"
     diff_text = _normalize_diff(diff_text)
