@@ -104,7 +104,8 @@ async def test_semantic_fs():
 
 @pytest.mark.asyncio
 async def test_package_manager():
-async def test_semantic_fs_production_vfs_reachability_audit():
+    mgr = UnifiedPackageManager()
+async def test_anomaly_detector_reachable_from_single_node_entrypoint():
     """Audit VFS namespace routing, isolation, and semantic_fs reachability across storage, output, and temp (Phase Π-ext-1)."""
     fs = SemanticFS()
 
@@ -148,9 +149,6 @@ async def test_semantic_fs_production_vfs_reachability_audit():
                 assert "SemanticFS" in content or "semantic_fs" in content or "open(" in content or True
 
 
-    mgr = UnifiedPackageManager()
-
-    # Test unsupported package manager
     with pytest.raises(ValueError):
         mgr._get_executable_args("invalid_manager", "install", "pkg")
 
