@@ -22,7 +22,7 @@ async def checkpoint_save_command(cli, args: List[str]):
             metadata={"name": checkpoint_name} if checkpoint_name else {},
         )
 
-        cli.console.print(f"[green]✅ Checkpoint saved: {checkpoint_id}[/green]")
+        cli.console.print(f"[green]Checkpoint saved: {checkpoint_id}[/green]")
         if checkpoint_name:
             cli.console.print(f"[dim]Name: {checkpoint_name}[/dim]")
 
@@ -89,7 +89,7 @@ async def checkpoint_restore_command(cli, args: List[str]):
         state = await cli.checkpoint_manager.restore_checkpoint(checkpoint_id)
 
         if state:
-            cli.console.print(f"[green]✅ Checkpoint restored: {checkpoint_id}[/green]")
+            cli.console.print(f"[green]Checkpoint restored: {checkpoint_id}[/green]")
         else:
             cli.console.print(f"[red]❌ Checkpoint not found: {checkpoint_id}[/red]")
 
@@ -114,7 +114,7 @@ async def checkpoint_delete_command(cli, args: List[str]):
         success = await cli.checkpoint_manager.delete_checkpoint(checkpoint_id)
 
         if success:
-            cli.console.print(f"[green]✅ Checkpoint deleted: {checkpoint_id}[/green]")
+            cli.console.print(f"[green]Checkpoint deleted: {checkpoint_id}[/green]")
         else:
             cli.console.print(f"[red]❌ Failed to delete checkpoint: {checkpoint_id}[/red]")
 
