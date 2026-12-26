@@ -427,7 +427,7 @@ async def handle_session_command(args):
     class _SessionCliShim:
         def __init__(self):
             self.session_control = SessionControl()
-            self.console = Console(force_terminal=True)
+            self.console = Console(force_terminal=sys.stdout.isatty())
 
     shim = _SessionCliShim()
     sub = getattr(args, "session_command", None)
@@ -491,7 +491,7 @@ class _ActionsCliShim:
 
         self.session_control = SessionControl()
         self.session_control.current_session_id = session_id
-        self.console = Console(force_terminal=True)
+        self.console = Console(force_terminal=sys.stdout.isatty())
 
 
 def _warn_if_inferred_session(shim, session_id: str, was_inferred: bool) -> None:
@@ -1218,7 +1218,7 @@ async def handle_nightwelding_command(args):
                 from rich.console import Console
 
                 from src.core.nightwelding.github_adapter import render_digest_markdown
-                console = Console(force_terminal=True)
+                console = Console(force_terminal=sys.stdout.isatty())
                 console.print(render_digest_markdown(digest, top_n=getattr(args, "top_n", 10)))
         except Exception as e:
             logger.error(f"Nightwelding digest failed: {e}")
@@ -1868,7 +1868,7 @@ async def handle_report_command(args):
 
     class CliShim:
         def __init__(self):
-            self.console = Console(force_terminal=True)
+            self.console = Console(force_terminal=sys.stdout.isatty())
 
     cli = CliShim()
     report_args = []
