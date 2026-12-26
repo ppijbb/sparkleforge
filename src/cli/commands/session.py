@@ -4,6 +4,7 @@ import logging
 from datetime import datetime
 from typing import List
 import shutil
+from decimal import Decimal
 
 from rich.panel import Panel
 from rich.table import Table
@@ -460,7 +461,7 @@ async def session_cost_command(cli, args: List[str]):
         table.add_column("% used", justify="right")
         table.add_column("Quota event", justify="right")
 
-        total_cost = 0.0
+        total_cost = Decimal("0.0")
         for session_id, usage in all_usage.items():
             cost = usage["cost"]
             total_cost += cost["used"]

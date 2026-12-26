@@ -169,3 +169,18 @@ class TestModeController:
         assert summary["mode"] == ExecutionMode.HITL_COLLABORATIVE.value
         assert len(summary["transitions"]) == 1
         assert summary["transitions"][0]["from"] == ExecutionMode.AUTONOMOUS.value
+
+
+def test_cost_precision_no_drift():
+    from decimal import Decimal
+    from src.core.session_control import SessionControl
+
+    sc = SessionControl()
+    sid = "test_session_precision"
+    sc.register_active_session(sid, "test precision")
+
+    for _ in range(10):
+        sc.record_usage(sid, cost=0.1)
+
+    usage = sc.get_quota_usage(sid)
+    assert usage["cost"]["used"] == Decimal("1.0")

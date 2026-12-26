@@ -10,6 +10,7 @@ import os
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
+from decimal import Decimal
 from enum import Enum
 from typing import Any, Dict, List
 
@@ -30,7 +31,7 @@ class SessionQuota:
 
     max_concurrent_sessions: int = 5
     max_tokens_per_session: int = 100000
-    max_cost_per_session: float = 1.0
+    max_cost_per_session: Decimal = Decimal("1.0")
     wall_clock_timeout_seconds: int = 3600
 
     @classmethod
@@ -53,7 +54,7 @@ class SessionQuota:
                 os.getenv("MAX_CONCURRENT_SESSIONS", cls.max_concurrent_sessions)
             ),
             max_tokens_per_session=int(max_tokens) if max_tokens is not None else cls.max_tokens_per_session,
-            max_cost_per_session=float(max_cost) if max_cost is not None else cls.max_cost_per_session,
+            max_cost_per_session=Decimal(str(max_cost)) if max_cost is not None else cls.max_cost_per_session,
             wall_clock_timeout_seconds=int(timeout) if timeout is not None else cls.wall_clock_timeout_seconds,
         )
 
@@ -122,7 +123,7 @@ class SessionControl:
     # 쿼터 기본값
     DEFAULT_MAX_CONCURRENT_SESSIONS = 5
     DEFAULT_MAX_TOKENS_PER_SESSION = 100000
-    DEFAULT_BUDGET_PER_SESSION = 1.0
+    DEFAULT_BUDGET_PER_SESSION = Decimal("1.0")
     DEFAULT_TIMEOUT_SECONDS = 3600
 
     def __init__(self):
@@ -485,7 +486,7 @@ class SessionControl:
             "timeout": self.default_quota.wall_clock_timeout_seconds,
             "start_time": time.time(),
             "tokens_used": 0,
-            "cost_incurred": 0.0,
+            "cost_incurred": Decimal("0.0"),
         }
 
         self.active_sessions[session_id] = {
@@ -552,15 +553,15 @@ class SessionControl:
         q = self._session_quotas[session_id]
         cost_pct = (q["cost_incurred"] / q["budget"] * 100.0) if q["budget"] > 0 else 0.0
         token_pct = (q["tokens_used"] / q["max_tokens"] * 100.0) if q["max_tokens"] > 0 else 0.0
-        budget_pct = max(cost_pct, token_pct)
+        budget_pct = float(max(cost_pct, token_pct))
         cost_exceeded = q["cost_incurred"] >= q["budget"]
         tokens_exceeded = q["tokens_used"] >= q["max_tokens"]
         is_budget_reason = cost_exceeded or tokens_exceeded
         timed_out = time.time() - q["start_time"] > q["timeout"]
 
         usage_metadata = {
-            "cost_incurred": q["cost_incurred"],
-            "budget": q["budget"],
+            "cost_incurred": float(q["cost_incurred"]),
+            "budget": float(q["budget"]),
             "tokens_used": q["tokens_used"],
             "max_tokens": q["max_tokens"],
         }
@@ -651,7 +652,7 @@ class SessionControl:
         if q is None:
             logger.debug("[SessionControl] record_usage: no tracked quota for session %s", session_id)
             return
-        q["cost_incurred"] += cost
+        q["cost_incurred"] += Decimal(str(cost))
         q["tokens_used"] += tokens
 
     def get_quota_usage(self, session_id: str) -> Dict[str, Any] | None:
@@ -670,9 +671,9 @@ class SessionControl:
 
         elapsed = time.time() - q["start_time"]
 
-        def _usage(used: float, limit: float) -> Dict[str, float]:
-            remaining = max(limit - used, 0.0)
-            pct_used = (used / limit * 100.0) if limit > 0 else 0.0
+        def _usage(used: Any, limit: Any) -> Dict[str, Any]:
+            remaining = max(limit - used, type(limit)("0.0"))
+            pct_used = float((used / limit * 100.0) if limit > 0 else 0.0)
             return {"used": used, "limit": limit, "remaining": remaining, "pct_used": pct_used}
 
         if q.get("budget_exceeded_logged"):
@@ -722,7 +723,7 @@ class SessionControl:
         if max_tokens is not None:
             q["max_tokens"] = max_tokens
         if budget is not None:
-            q["budget"] = budget
+            q["budget"] = Decimal(str(budget))
         if timeout is not None:
             q["timeout"] = timeout
 
