@@ -10,6 +10,7 @@ from typing import Any, Dict, List
 from src.core.llm_manager import ModelResult, MultiModelOrchestrator, TaskType
 from src.core.mcp_integration import UniversalMCPHub, get_mcp_hub
 from src.core.mcp_integration.hub_mixins.execution import _infer_required_capability
+from src.core.guard.guard_plane import GuardPlane
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +118,7 @@ Autonomous problem-solving contract:
         from collections import deque
         from dataclasses import dataclass, field
         from src.core.llm_manager import MultiModelOrchestrator
+        from src.core.guard.guard_plane import GuardPlane
 
         self.orchestrator = orchestrator or MultiModelOrchestrator()
         self.mailbox = get_global_mailbox()
@@ -132,6 +134,8 @@ Autonomous problem-solving contract:
         # that never write files have nothing to gate.
         self._plan_first = plan_first
         self.mcp_hub: UniversalMCPHub = get_mcp_hub()
+
+        self.guard_plane = GuardPlane()
 
         # Phase 3: Context Compression
         from src.core.context_compressor import ContextCompressor
@@ -635,6 +639,16 @@ Autonomous problem-solving contract:
                 logger.info(f"[AgentLoop] Executing tool: {tool_name}")
                 logger.debug("[AgentLoop] Tool args for %s: %s", tool_name, arguments)
                 try:
+                    # Anvil Phase Η-1: Connect AnomalyDetector via GuardPlane.check_and_execute
+                    # for single-node path execution anomaly/guard tracking.
+                    guard_res = await self.guard_plane.check_and_execute(
+                        agent_id=self.agent_id,
+                        capability_name=tool_name,
+                        command=str(arguments),
+                        description=f"Single-node execution of {tool_name}",
+                    )
+                    if guard_res and guard_res.get("blocked"):
+                        raise RuntimeError(f"Blocked by GuardPlane AnomalyDetector: {guard_res.get('reason', 'anomaly detected')}")
                     tool_exec_result = await self.mcp_hub.execute_tool(tool_name, arguments)
                     tool_succeeded = (
                         tool_exec_result.get("success", True)
