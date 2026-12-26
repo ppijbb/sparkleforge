@@ -82,7 +82,7 @@ class GuardPlane:
         # 1. Capability check
         if not self.capability_manager.agent_has(agent_id, capability_name):
             logger.warning("Agent '%s' lacks capability '%s'", agent_id, capability_name)
-            return {"ok": False, "error": f"Missing capability: {capability_name}"}
+            return {"ok": False, "blocked": True, "error": f"Missing capability: {capability_name}"}
 
         cap = BUILTIN_CAPABILITIES.get(capability_name)
         risk_level = cap.risk_level if cap else "low"
@@ -90,7 +90,7 @@ class GuardPlane:
         # 2. Anomaly detection
         anomalies = self.anomaly_detector.observe(agent_id, command)
         if any(a.severity == "critical" for a in anomalies):
-            return {"ok": False, "error": "Critical anomaly detected — action blocked"}
+            return {"ok": False, "blocked": True, "error": "Critical anomaly detected — action blocked"}
 
         # 3. HITL approval if needed -- fail closed. There is no live
         # human-approval channel wired to this path in production (issue
@@ -109,7 +109,7 @@ class GuardPlane:
             self.action_journal.update_outcome(
                 entry.entry_id, outcome="failure", error="human approval not available"
             )
-            return {"ok": False, "error": "Action requires human approval, which is not available"}
+            return {"ok": False, "blocked": True, "error": "Action requires human approval, which is not available"}
 
         # 4. Journal pre-execution
         entry = self.action_journal.record(
@@ -138,6 +138,7 @@ class GuardPlane:
             "stdout":      result.stdout,
             "stderr":      result.stderr,
             "returncode":  result.returncode,
+            "blocked":     False,
             "duration_ms": result.duration_ms,
             "sandbox":     result.sandbox_type,
             "entry_id":    entry.entry_id,
@@ -167,7 +168,7 @@ class GuardPlane:
         # 1. Capability check
         if not self.capability_manager.agent_has(agent_id, capability_name):
             logger.warning("Agent '%s' lacks capability '%s' to control IoT device '%s'", agent_id, capability_name, device_id)
-            return {"ok": False, "error": f"Missing capability: {capability_name}"}
+            return {"ok": False, "blocked": True, "error": f"Missing capability: {capability_name}"}
 
         cap = BUILTIN_CAPABILITIES.get(capability_name)
         risk_level = cap.risk_level if cap else "low"
@@ -186,7 +187,7 @@ class GuardPlane:
             self.action_journal.update_outcome(
                 entry.entry_id, outcome="failure", error="human approval not available"
             )
-            return {"ok": False, "error": "Action requires human approval, which is not available"}
+            return {"ok": False, "blocked": True, "error": "Action requires human approval, which is not available"}
 
         # 3. Journal pre-execution
         entry = self.action_journal.record(
@@ -232,6 +233,7 @@ class GuardPlane:
             "stdout": stdout,
             "stderr": stderr,
             "returncode": returncode,
+            "blocked": False,
             "entry_id": entry.entry_id,
         }
 
