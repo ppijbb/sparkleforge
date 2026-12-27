@@ -149,6 +149,7 @@ async def list_tasks(request: Request) -> JSONResponse:
 async def task_events(request: Request) -> StreamingResponse:
     if (err := _check_auth(request)) is not None:
         return err
+    import json
     job_id = request.path_params["job_id"]
     last_event_id = request.headers.get("last-event-id") or request.query_params.get("last_event_id")
 
