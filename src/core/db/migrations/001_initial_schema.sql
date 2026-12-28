@@ -4,7 +4,7 @@
 -- Sessions table
 CREATE TABLE IF NOT EXISTS sessions (
     session_id VARCHAR(255) PRIMARY KEY,
-    user_id VARCHAR(255),
+    user_id UUID NOT NULL REFERENCES auth.users(id),
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     last_accessed TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     state_version INTEGER DEFAULT 1,
@@ -82,5 +82,26 @@ CREATE TABLE IF NOT EXISTS message_archive (
 );
 
 CREATE INDEX IF NOT EXISTS idx_message_archive_session_id ON message_archive(session_id);
+
+-- SparkleForge sessions and history events tables for RLS hardening
+CREATE TABLE IF NOT EXISTS sparkleforge_sessions (
+    id VARCHAR(255) PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES auth.users(id),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS sparkleforge_history_events (
+    id SERIAL PRIMARY KEY,
+    session_id VARCHAR(255) REFERENCES sparkleforge_sessions(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES auth.users(id),
+    event_type VARCHAR(100) NOT NULL
+);
+
+ALTER TABLE sparkleforge_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sparkleforge_history_events ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Users can manage own sessions" ON sparkleforge_sessions FOR ALL TO authenticated USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+CREATE POLICY "Users can manage own history" ON sparkleforge_history_events FOR ALL TO authenticated USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
 CREATE INDEX IF NOT EXISTS idx_message_archive_compaction_event_id ON message_archive(compaction_event_id);
 
