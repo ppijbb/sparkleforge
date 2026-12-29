@@ -151,3 +151,9 @@ class AnomalyDetector:
         with self._lock_data:
             self._action_windows.clear()
             self._anomalies.clear()
+
+    @classmethod
+    def get_shared_instance(cls) -> "AnomalyDetector":
+        """Return the singleton instance, creating it if necessary."""
+        with cls._lock:
+            return cls()

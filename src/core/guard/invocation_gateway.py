@@ -100,7 +100,7 @@ class InvocationGateway:
     ):
         self.capability_manager = capability_manager or CapabilityManager()
         self.action_journal = action_journal or ActionJournal()
-        self.anomaly_detector = anomaly_detector or AnomalyDetector()
+        self.anomaly_detector = anomaly_detector or AnomalyDetector.get_shared_instance()
         self.taint_tracker = taint_tracker or get_taint_tracker()
         if identity_manager is not None:
             self.identity_manager = identity_manager
@@ -210,6 +210,11 @@ class InvocationGateway:
             allowed = False
             reasons.append(f"critical anomaly detected: {anomalies[-1].reason}")
 
+            # Short-circuit on critical anomalies so intent guardrail doesn't overwrite denial
+            decision = InvocationDecision(
+                allowed=False,
+                reason="; ".join(reasons),
+            )
         # TaintTracker behavioral semantic firewall check for taint flow and prompt injection / exfiltration
         flow_allowed, flow_reason = self.taint_tracker.check_flow(target, metadata, required_capability)
         if not flow_allowed:
@@ -234,7 +239,7 @@ class InvocationGateway:
                 reasons.append(f"guardrail_evaluation_failed: {e}")
 
         decision = InvocationDecision(
-            allowed=allowed,
+            allowed=allowed if 'decision' not in locals() else decision.allowed,
             reason="; ".join(reasons) if reasons else "authorized",
         )
 
