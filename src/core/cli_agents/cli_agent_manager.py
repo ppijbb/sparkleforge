@@ -85,6 +85,25 @@ class CLIAgentManager:
         Returns:
             생성된 에이전트 인스턴스 또는 None
         """
+        agent = self._build_agent(name, **kwargs)
+        if agent is not None:
+            return agent
+        # Fallback to sparkle_llm (or open_code equivalent in python API)
+        fallback = self._build_agent("sparkle_llm", **kwargs)
+        if fallback is None:
+            raise RuntimeError("sparkle_llm agent (required fallback) could not be constructed")
+        return fallback
+
+    def _build_agent(self, name: str, **kwargs) -> BaseCLIAgent | None:
+        """CLI 에이전트 인스턴스 생성 내부 메서드
+
+        Args:
+            name: 에이전트 이름
+            **kwargs: 에이전트 생성 파라미터
+
+        Returns:
+            생성된 에이전트 인스턴스 또는 None
+        """
         # 이미 인스턴스가 있는 경우 반환
         if name in self.agents:
             return self.agents[name]
@@ -195,6 +214,11 @@ class CLIAgentManager:
     def get_available_agents(self) -> List[str]:
         """사용 가능한 CLI 에이전트 목록 반환"""
         return list(self.agent_configs.keys()) + list(self.agents.keys())
+
+    def get_agent_info(self, name: str) -> Dict[str, Any] | None:
+        """Get a CLI agent, using env var or default with fallback."""
+        req = requested or os.getenv("AUTOFIX_CLI_AGENT") or "sparkle_llm"
+        return self.create_agent(req)
 
     def get_agent_info(self, name: str) -> Dict[str, Any] | None:
         """특정 에이전트 정보 반환"""
