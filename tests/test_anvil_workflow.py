@@ -325,5 +325,39 @@ class TestTaskDashboardSessionViewEdges:
         assert view_s1["tasks"][0]["task_id"] == child.task_id
         assert view_s1["edges"] == []
 
+class TestInvocationGatewayGuardrailEvaluation:
+    """Test that intent guardrail is evaluated even when preceding checks fail."""
+
+    def test_guardrail_evaluated_when_allowed_false(self):
+        from src.core.guard.invocation_gateway import InvocationGateway, InvocationKind
+        from src.core.guard.capability_manager import CapabilityManager
+
+        class MockAssessment:
+            def __init__(self, aligned, drift_score):
+                self.aligned = aligned
+                self.drift_score = drift_score
+
+        class MockIntentGuardrail:
+            def evaluate(self, description):
+                return MockAssessment(aligned=False, drift_score=0.95)
+
+        cap_mgr = CapabilityManager()
+        # Do not grant capability to trigger pre-check failure (allowed = False)
+        gateway = InvocationGateway(capability_manager=cap_mgr)
+
+        decision = gateway.authorize(
+            kind=InvocationKind.MCP_TOOL,
+            actor="test_actor",
+            target="dangerous_tool",
+            description="malicious action",
+            required_capability="execute_shell",
+            intent_guardrail=MockIntentGuardrail(),
+        )
+
+        assert decision.allowed is False
+        # Both the missing capability reason and the intent drift reason should be present
+        assert "missing capability 'execute_shell'" in decision.reason
+        assert "intent drift detected" in decision.reason
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])
