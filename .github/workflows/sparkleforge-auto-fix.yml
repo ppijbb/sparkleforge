@@ -59,6 +59,9 @@ jobs:
       (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@sparkleforge'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ${{ steps.context.outputs.target_path != '' && steps.context.outputs.target_path || github.workspace }}
     outputs:
       pr_number: ${{ steps.pr.outputs.pr_number }}
       pr_url: ${{ steps.pr.outputs.pr_url }}
@@ -133,6 +136,12 @@ jobs:
           git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic $(printf '%s' "x-access-token:$GH_TOKEN" | base64 -w0)"
 
           echo "target_path=$WORK_DIR" >> "$GITHUB_OUTPUT"
+
+          # Validate target_path resolves inside GITHUB_WORKSPACE or RUNNER_TEMP
+          if [[ "$WORK_DIR" != "${{ github.workspace }}"* ]] && [[ "$WORK_DIR" != "$RUNNER_TEMP"* ]]; then
+            echo "::error::target_path '$WORK_DIR' escapes allowed workspace/temp paths"
+            exit 1
+          fi
 
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ github.event.inputs.issue_number }}" ]; then
             ISSUE_NUMBER="${{ github.event.inputs.issue_number }}"
@@ -636,9 +645,10 @@ jobs:
 
       - name: Report auto-fix failure on issue
         if: >-
-          failure() && steps.context.outputs.issue_number != '' &&
+          failure() && steps.context.outputs.issue_number != '' && steps.context.outputs.target_path != '' &&
+          contains(github.workspace, steps.context.outputs.target_path) &&
           (steps.pr.outputs.pr_number == '' || steps.requeue.outputs.requeue == 'false')
-        working-directory: ${{ steps.context.outputs.target_path }}
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.PAT }}
         run: |
