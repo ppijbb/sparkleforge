@@ -357,7 +357,18 @@ class ModelRegistryMixin:
     def _create_model_config(self, model_data, model_name):
         """모델 데이터에서 ModelConfig 생성."""
         model_id = model_data.get("id", "")
-        context_length = model_data.get("context_length", 4000)
+        
+        # Handle context length lookup, accounting for `:free` suffixes or missing keys
+        context_length = model_data.get("context_length")
+        if not context_length:
+            # Fallback lookup or estimation based on model_id prefix / standard registry
+            MODEL_CONTEXT_WINDOWS = {
+                "nvidia/nemotron-3-ultra-550b-a55b": 131072,
+                "nvidia/nemotron-3.5-lightning": 131072,
+            }
+            base_model_id = model_id.split(":")[0] if model_id else ""
+            context_length = MODEL_CONTEXT_WINDOWS.get(model_id, MODEL_CONTEXT_WINDOWS.get(base_model_id, 4000))
+            model_data["context_length"] = context_length
 
         # 모델별 기본 설정
         capabilities = self._determine_capabilities(model_id)
