@@ -82,9 +82,9 @@ async def session_list_command(cli, args: List[str]):
             progress = f"{s.progress_percentage:.1f}%"
             last_activity = _format_activity(s.last_activity)
             query = (
-                (s.user_query[:37] + "...")
+                (s.user_query.replace("\x1b", "")[:37] + "...")
                 if s.user_query and len(s.user_query) > 40
-                else (s.user_query or "N/A")
+                else (s.user_query.replace("\x1b", "") if s.user_query else "N/A")
             )
 
             table.add_row(status, session_id, progress, last_activity, query)
