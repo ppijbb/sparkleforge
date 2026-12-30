@@ -59,6 +59,9 @@ jobs:
       (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@sparkleforge'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ${{ steps.context.outputs.target_path != '' && contains(github.workspace, steps.context.outputs.target_path) && steps.context.outputs.target_path || github.workspace }}
     outputs:
       pr_number: ${{ steps.pr.outputs.pr_number }}
       pr_url: ${{ steps.pr.outputs.pr_url }}
@@ -113,6 +116,11 @@ jobs:
           if [ -z "$TARGET_REPO" ]; then
             TARGET_REPO="${{ github.repository }}"
           fi
+          # Validate target_repo path traversal
+          if [[ "$TARGET_REPO" =~ \.\. ]] || [[ "$TARGET_REPO" =~ ^/ ]]; then
+            echo "::error::Invalid target_repo: '$TARGET_REPO' - path traversal detected"
+            exit 1
+          fi
           echo "target_repo=$TARGET_REPO" >> "$GITHUB_OUTPUT"
           
           # Always isolate execution to an independent work directory to prevent
@@ -123,6 +131,11 @@ jobs:
           echo "Cloning $TARGET_REPO into isolated worktree $WORK_DIR"
           gh repo clone "$TARGET_REPO" "$WORK_DIR" -- --depth=1 --no-tags
           cd "$WORK_DIR"
+          
+          if [[ "$WORK_DIR" != "${{ github.workspace }}"* ]] && [[ "$WORK_DIR" != "$RUNNER_TEMP"* ]]; then
+            echo "::error::WORK_DIR '$WORK_DIR' escapes allowed workspace"
+            exit 1
+          fi
 
           # `gh repo clone` only authenticates its own clone subprocess -- it
           # leaves no git credential behind in $WORK_DIR/.git/config, unlike
@@ -303,7 +316,6 @@ jobs:
 
       - name: SparkleForge repair loop
         if: steps.context.outputs.skip != 'true'
-        working-directory: ${{ steps.context.outputs.target_path }}
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
@@ -351,7 +363,6 @@ jobs:
       - name: Push SparkleForge changes
         id: commit
         if: steps.context.outputs.skip != 'true'
-        working-directory: ${{ steps.context.outputs.target_path }}
         run: |
           if ! git rev-parse --verify HEAD >/dev/null 2>&1 ||
              [ -z "$(git log --oneline origin/${{ steps.context.outputs.base_branch }}..HEAD)" ]; then
@@ -365,7 +376,6 @@ jobs:
       - name: Open or find pull request
         id: pr
         if: steps.commit.outputs.has_changes == 'true'
-        working-directory: ${{ steps.context.outputs.target_path }}
         env:
           GH_TOKEN: ${{ secrets.PAT }}
         run: |
@@ -637,8 +647,9 @@ jobs:
       - name: Report auto-fix failure on issue
         if: >-
           failure() && steps.context.outputs.issue_number != '' &&
-          (steps.pr.outputs.pr_number == '' || steps.requeue.outputs.requeue == 'false')
-        working-directory: ${{ steps.context.outputs.target_path }}
+          (steps.pr.outputs.pr_number == '' || steps.requeue.outputs.requeue == 'false') &&
+          steps.context.outputs.target_path != '' && contains(github.workspace, steps.context.outputs.target_path)
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.PAT }}
         run: |
