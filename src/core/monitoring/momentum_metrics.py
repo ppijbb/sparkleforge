@@ -214,13 +214,14 @@ def render_engine_section(bench: dict[str, Any] | None) -> str:
         "",
         f"{verdict} (50 에이전트 기준 RSS ≤ {TARGET_RSS_DELTA_MB:.0f} MB, loop lag p99 ≤ {TARGET_LAG_P99_MS:.0f} ms, 오류 0)",
         "",
-        "| 동시 에이전트 | LLM 호출 | wall(s) | CPU(s) | RSS 증가(MB) | MB/agent | loop lag p50/p99 (ms) | 오류 |",
-        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| 동시 에이전트 | LLM 호출 | wall(s) | CPU(s) | RSS 증가(MB) | MB/agent | loop lag p50/p99/max (ms) | lag 표본 | 오류 |",
+        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for r in bench["rows"]:
         lines.append(
             f"| {r['agents']} | {r.get('llm_calls', '-')} | {r.get('wall_s', '-')} | {r.get('cpu_s', '-')} "
             f"| {r.get('rss_delta_mb', '-')} | {r.get('rss_per_agent_mb', '-')} "
-            f"| {r.get('loop_lag_p50_ms', '-')} / {r.get('loop_lag_p99_ms', '-')} | {r.get('errors', '-')} |"
+            f"| {r.get('loop_lag_p50_ms', '-')} / {r.get('loop_lag_p99_ms', '-')} / {r.get('loop_lag_max_ms', '-')} "
+            f"| {r.get('loop_lag_samples', '-')} | {r.get('errors', '-')} |"
         )
     return "\n".join(lines) + "\n"
