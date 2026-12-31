@@ -129,7 +129,9 @@ jobs:
             tests/test_coordinator.py \
             tests/test_session_concurrency_limit.py \
             tests/test_session_quota.py \
-            tests/test_no_high_cost_default_models.py
+            tests/test_no_high_cost_default_models.py \
+            tests/test_hermes_agent_loop.py::test_agent_loop_executes_tool_calls_until_final_answer \
+            tests/test_hermes_agent_loop.py::test_agent_loop_survives_a_tool_that_raises
 
   # Required Status Check 5: GitHub Actions syntax (Layer 5)
   workflow-lint:
