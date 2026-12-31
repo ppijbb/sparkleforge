@@ -11,7 +11,7 @@ async def help_command(console: Console):
     """Show help."""
     help_text = """
 [bold cyan]SparkleForge CLI Commands (Autonomous AI Agent OS)[/bold cyan]
-Usage: sparkleforge run "Future of AI" # Run a research request
+Usage: sparkleforge run "Future of AI"  # Run a research request
 
 [bold]Research:[/bold]
   research <query>              Execute research request
