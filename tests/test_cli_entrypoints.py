@@ -238,3 +238,26 @@ def test_entry_run_accepts_daily_roadmap_output_and_markdown_flags(tmp_path, mon
         "format": "markdown",
         "task": "SparkleForge Daily Roadmap",
     }
+
+
+def test_report_generate_reaches_report_command(monkeypatch) -> None:
+    """Regression for issue #2306: a branch-local `import sys` shadowed the module's."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from src.cli import main_commands
+    from src.cli.commands import report
+
+    seen = []
+
+    async def fake_report_command(cli, args):
+        seen.append(args)
+
+    monkeypatch.setattr(report, "report_command", fake_report_command)
+
+    exit_code = asyncio.run(
+        main_commands.handle_report_command(SimpleNamespace(report_command="generate"))
+    )
+
+    assert exit_code == 0
+    assert seen == [["generate"]]

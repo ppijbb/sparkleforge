@@ -1663,7 +1663,6 @@ async def handle_report_command(args):
         # (that would emit ANSI escape codes into the redirected file).
         import datetime
         import os
-        import sys
         from zoneinfo import ZoneInfo
 
         from src.core.daily_roadmap import build_daily_roadmap_mission_brief
@@ -1681,7 +1680,6 @@ async def handle_report_command(args):
         # Same stray-stdout-log concern as daily-roadmap-prompt above.
         import datetime
         import os
-        import sys
         from zoneinfo import ZoneInfo
 
         from src.core.cli_agents.base_cli_agent import BaseCLIAgent, CLIAgentConfig
@@ -1715,7 +1713,6 @@ async def handle_report_command(args):
     if getattr(args, "report_command", None) == "cli-ux-audit-run":
         import datetime
         import os
-        import sys
         from zoneinfo import ZoneInfo
 
         from src.core.cli_agents.base_cli_agent import BaseCLIAgent, CLIAgentConfig
@@ -1778,7 +1775,6 @@ async def handle_report_command(args):
         # workflow, so bypass the rich Console shim and exit immediately.
         import json as json_module
         import os
-        import sys
         from pathlib import Path
 
         if report_command_name == "roadmap-target":
