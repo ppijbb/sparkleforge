@@ -57,7 +57,7 @@ async def checkpoint_list_command(cli, args: List[str]):
             )
             created = cp.get("created_at", "N/A")
             if isinstance(created, str):
-                created = created[:19]  # ISO format에서 날짜 부분만
+                created = created[:19]  # ISO format date part only
             metadata = (
                 str(cp.get("metadata", {}))[:37] + "..."
                 if len(str(cp.get("metadata", {}))) > 40
