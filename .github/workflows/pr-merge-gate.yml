@@ -119,6 +119,8 @@ jobs:
           uv run pytest -n auto \
             tests/test_cli_entrypoints.py \
             tests/test_sparkle_llm_agent_config.py \
+            tests/benchmark/test_scenario_harness_regressions.py::test_run_all_keeps_finished_results_when_killed_midway \
+            tests/benchmark/test_scenario_harness_regressions.py::test_workflow_limit_exceeds_the_scenario_limits_combined \
             tests/test_cli_result_handling.py \
             tests/test_verification_gate_scripts.py \
             tests/test_os_plane_integrity.py \
