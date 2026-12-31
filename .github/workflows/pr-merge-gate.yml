@@ -122,6 +122,7 @@ jobs:
             tests/test_cli_result_handling.py \
             tests/test_verification_gate_scripts.py \
             tests/test_os_plane_integrity.py \
+            tests/test_agent_loop_tool_capable_wait.py \
             tests/test_verify_plan_hitl.py \
             tests/test_guard_plane.py \
             tests/test_security_tools.py \
