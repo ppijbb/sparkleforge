@@ -83,6 +83,8 @@ class ActionJournal:
         os.makedirs(os.path.dirname(self._journal_path) if os.path.dirname(self._journal_path) else ".", exist_ok=True)
         if os.path.exists(self._journal_path):
             try:
+                if os.path.getsize(self._journal_path) == 0:
+                    return
                 with open(self._journal_path, "r") as f:
                     for line in f:
                         line = line.strip()
