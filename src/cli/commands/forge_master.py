@@ -121,11 +121,11 @@ async def forge_master_batch_command(cli, args: List[str]):
     for i, (task, result) in enumerate(zip(tasks, batch_result["results"])):
         if result.get("success"):
             cli.console.print(
-                f"[green]✅ [{i}] {task['agent_name']}: {result.get('master_verdict')}[/green]"
+                f"[green][OK] [{i}] {task['agent_name']}: {result.get('master_verdict')}[/green]"
             )
         else:
             cli.console.print(
-                f"[red]❌ [{i}] {task['agent_name']}: {result.get('error', 'failed')}[/red]"
+                f"[ERR] [{i}] {task['agent_name']}: {result.get('error', 'failed')}[/red]"
             )
 
     cli.console.print(

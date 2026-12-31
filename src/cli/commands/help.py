@@ -64,4 +64,4 @@ Usage: sparkleforge run "Future of AI" # Run a research request
   exit / quit                   Exit REPL
 """
 
-    console.print(Panel(help_text.strip(), title="SparkleForge Help", border_style="cyan"))
+    console.print(Panel(help_text.strip(), title="SparkleForge Help", border_style="cyan"), highlight=False)
