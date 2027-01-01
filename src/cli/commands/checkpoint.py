@@ -1,4 +1,4 @@
-"""체크포인트 관리 명령어"""
+"""Checkpoint management commands."""
 
 import logging
 from typing import List
@@ -9,7 +9,7 @@ logger = logging.getLogger(__name__)
 
 
 async def checkpoint_save_command(cli, args: List[str]):
-    """체크포인트 저장."""
+    """Save checkpoint."""
     if not cli.checkpoint_manager:
         cli.console.print("[red]❌ Checkpoint manager not available[/red]")
         return
@@ -32,7 +32,7 @@ async def checkpoint_save_command(cli, args: List[str]):
 
 
 async def checkpoint_list_command(cli, args: List[str]):
-    """체크포인트 목록 표시."""
+    """List checkpoints."""
     if not cli.checkpoint_manager:
         cli.console.print("[red]❌ Checkpoint manager not available[/red]")
         return
@@ -57,7 +57,7 @@ async def checkpoint_list_command(cli, args: List[str]):
             )
             created = cp.get("created_at", "N/A")
             if isinstance(created, str):
-                created = created[:19]  # ISO format에서 날짜 부분만
+                created = created[:19]  # Date portion from ISO format
             metadata = (
                 str(cp.get("metadata", {}))[:37] + "..."
                 if len(str(cp.get("metadata", {}))) > 40
@@ -74,7 +74,7 @@ async def checkpoint_list_command(cli, args: List[str]):
 
 
 async def checkpoint_restore_command(cli, args: List[str]):
-    """체크포인트 복원."""
+    """Restore checkpoint."""
     if not cli.checkpoint_manager:
         cli.console.print("[red]❌ Checkpoint manager not available[/red]")
         return
@@ -99,7 +99,7 @@ async def checkpoint_restore_command(cli, args: List[str]):
 
 
 async def checkpoint_delete_command(cli, args: List[str]):
-    """체크포인트 삭제."""
+    """Delete checkpoint."""
     if not cli.checkpoint_manager:
         cli.console.print("[red]❌ Checkpoint manager not available[/red]")
         return

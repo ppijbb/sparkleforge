@@ -36,7 +36,7 @@ Usage: sparkleforge run "Future of AI"  # Run a research request
   checkpoint save [name]        Save checkpoint
   checkpoint list               List all checkpoints
   checkpoint restore <id>       Restore checkpoint
-  checkpoint delete <id>       Delete checkpoint
+  checkpoint delete <id>        Delete checkpoint
 
 [bold]Schedule:[/bold]
   schedule list                 List all schedules
@@ -64,4 +64,4 @@ Usage: sparkleforge run "Future of AI"  # Run a research request
   exit / quit                   Exit REPL
 """
 
-    console.print(Panel(help_text.strip(), title="SparkleForge Help", border_style="cyan"))
+    console.print(Panel(help_text.strip(), title="SparkleForge Help", border_style="cyan", highlight=False))
