@@ -1,6 +1,7 @@
 import pytest
 import tracemalloc
 import logging
+from collections import deque
 from types import SimpleNamespace
 
 from src.core.agent_loop import AgentLoop, IterationBudget
@@ -76,6 +77,15 @@ def make_loop(orchestrator, mcp_hub):
     loop.mode_controller = None
     loop.method_resolver = None
     loop.intent_guardrail = None
+    loop.agent_id = "test-agent"
+    loop.mailbox = SimpleNamespace(drain=lambda agent_id: [])
+    loop._paused = False
+    loop._cancelled = False
+    loop.failure_memory = deque(maxlen=20)
+    loop.consecutive_tool_failures = {}
+    loop.consecutive_no_progress_iterations = 0
+    # The real rollback runs `git reset --hard` in the current directory.
+    loop._rollback_working_tree = lambda: False
     return loop
 
 
@@ -133,6 +143,36 @@ async def test_agent_loop_executes_tool_calls_until_final_answer():
     assert result["tool_results"][0]["success"] is True
     assert mcp_hub.calls == [("search", {"query": "sparkleforge"})]
     assert orchestrator.calls[0]["model_name"] == "tool-model"
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_survives_a_tool_that_raises():
+    # Regression for issue #2305: tool_succeeded was read after the except
+    # branch without ever being assigned, so one raising tool killed the run.
+    orchestrator = FakeOrchestrator(
+        [
+            ModelResult(
+                "", "tool-model", 0.1, 0.8, 0.0,
+                {"tool_calls": [_tool_call("c1", "search", '{"query": "x"}')]},
+            ),
+            ModelResult("recovered", "tool-model", 0.1, 0.8, 0.0, {}),
+        ]
+    )
+    mcp_hub = FakeMCPHub()
+
+    async def raising_tool(tool_name, arguments):
+        raise RuntimeError("tool backend down")
+
+    mcp_hub.execute_tool = raising_tool
+
+    result = await make_loop(orchestrator, mcp_hub).run_conversation(
+        [{"role": "user", "content": "research"}], max_iterations=3
+    )
+
+    assert result["success"] is True
+    assert result["content"] == "recovered"
+    assert result["tool_results"][0]["success"] is False
+    assert "tool backend down" in result["tool_results"][0]["error"]
 
 
 @pytest.mark.asyncio
