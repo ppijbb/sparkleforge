@@ -131,9 +131,13 @@ def _install_fake(fake: FakeLLM):
 
 
 class LoopLag:
-    """Samples event-loop scheduling lag (bottleneck indicator)."""
+    """Samples event-loop scheduling lag (bottleneck indicator).
 
-    def __init__(self, interval: float = 0.05):
+    The interval keeps a ~3.6 s run well above 100 samples; below that, p99 is
+    just the maximum and one spike decides the verdict (#2269).
+    """
+
+    def __init__(self, interval: float = 0.005):
         self.interval = interval
         self.samples: list[float] = []
         self._task: asyncio.Task | None = None
@@ -231,6 +235,7 @@ async def run_once(n: int, mode: str, calls: int, args, guard: NetworkGuard) -> 
         "rss_per_agent_mb": round((peak_rss - base_rss) / n, 2),
         "loop_lag_p50_ms": round(lag.p(0.5), 2),
         "loop_lag_p99_ms": round(lag.p(0.99), 2),
+        "loop_lag_samples": len(lag.samples),
         "loop_lag_max_ms": round(max(lag.samples, default=0) * 1000, 2),
         "errors": len(errors) + (guard.blocked - blocked0),
         "network_attempts_blocked": guard.blocked - blocked0,

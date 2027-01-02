@@ -77,14 +77,14 @@ def test_load_engine_bench_and_health(tmp_path: Path):
     assert mm.load_engine_bench(tmp_path) is None
     rows = [
         {"agents": 1, "errors": 0, "rss_delta_mb": 60, "loop_lag_p99_ms": 20},
-        {"agents": 50, "errors": 0, "rss_delta_mb": 120, "loop_lag_p99_ms": 40, "llm_calls": 500},
+        {"agents": 50, "errors": 0, "rss_delta_mb": 120, "loop_lag_p99_ms": 40, "loop_lag_samples": 640, "llm_calls": 500},
     ]
     (tmp_path / mm.ENGINE_BENCH_FILE).write_text(json.dumps(rows))
     bench = mm.load_engine_bench(tmp_path)
     assert bench["agents"] == 50 and len(bench["rows"]) == 2
     assert mm.engine_health(bench)["passed"] is True
     section = mm.render_engine_section(bench)
-    assert "목표 충족" in section and "| 50 |" in section
+    assert "목표 충족" in section and "| 50 |" in section and "| 640 |" in section
 
     bad = {**bench, "loop_lag_p99_ms": 900}
     assert mm.engine_health(bad)["passed"] is False

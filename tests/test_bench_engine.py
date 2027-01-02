@@ -1,7 +1,9 @@
 """Smoke test: the engine bench runs offline against the mocked LLM seam."""
 
+import asyncio
 import importlib.util
 import socket
+import time
 from pathlib import Path
 
 import pytest
@@ -29,6 +31,21 @@ def test_network_guard_blocks_outbound_and_restores():
 
 
 @pytest.mark.asyncio
+async def test_one_spike_does_not_decide_p99():
+    """Regression for issue #2269: with ~72 samples p99 was always the maximum."""
+    lag = _load().LoopLag()
+    lag.start()
+    await asyncio.sleep(1.0)
+    time.sleep(0.2)  # one blocking spike
+    await asyncio.sleep(1.0)
+    await lag.stop()
+
+    assert len(lag.samples) > 100
+    assert max(lag.samples) * 1000 > 150
+    assert lag.p(0.99) < 100
+
+
+@pytest.mark.asyncio
 async def test_bench_llm_mode_runs_without_network(monkeypatch):
     bench = _load()
     from src.core.researcher_config import load_config_from_env
@@ -47,5 +64,6 @@ async def test_bench_llm_mode_runs_without_network(monkeypatch):
     assert row["agents"] == 3
     assert row["llm_calls"] == 6
     assert row["errors"] == 0
+    assert row["loop_lag_samples"] > 0
     assert row["network_attempts_blocked"] == 0
     assert row["rss_peak_mb"] >= row["rss_base_mb"]
