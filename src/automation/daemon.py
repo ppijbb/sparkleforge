@@ -14,6 +14,9 @@ try:
     from cdp_use.client import CDPClient
 except ModuleNotFoundError:
     # Fallback / mock when cdp_use is not installed in lightweight python envs
+    def log(msg):
+        print(msg)
+
     log("cdp_use not available, using mock CDPClient")
     class CDPClient:
         pass
