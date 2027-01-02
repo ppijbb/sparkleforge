@@ -446,7 +446,13 @@ Autonomous problem-solving contract:
                 # Tool 불가 provider로 폴백된 응답은 '완료'로 인정하지 않는다.
                 # (예: NIM 429 → Gemini 폴백 시 파일 수정 없이 완료 보고하는 환각 방지)
                 if tools and not self._is_tool_capable_result(result):
-                    if tool_capable_waits < 3 and budget.remaining > 0:
+                    # Waiting only helps if a tool-capable provider can come back
+                    # from its rate limit; with none registered it never will (#2131).
+                    if (
+                        tool_capable_waits < 3
+                        and budget.remaining > 0
+                        and self._has_tool_capable_provider()
+                    ):
                         tool_capable_waits += 1
                         history.pop()  # 폴백 응답은 히스토리에서 제거
                         logger.warning(
@@ -1020,6 +1026,11 @@ Autonomous problem-solving contract:
         if provider is None:
             provider = ((getattr(result, "metadata", None) or {}).get("provider"))
         return provider in self.TOOL_CAPABLE_PROVIDERS
+
+    def _has_tool_capable_provider(self) -> bool:
+        """Whether any registered model belongs to a tool-capable provider, rate-limited or not."""
+        models = getattr(self.orchestrator, "models", {}) or {}
+        return any(getattr(c, "provider", None) in self.TOOL_CAPABLE_PROVIDERS for c in models.values())
 
     def _select_tool_capable_model(self, task_type: TaskType) -> str | None:
         """Prefer providers that can return OpenAI-compatible tool_calls (rate-limited 제외)."""
