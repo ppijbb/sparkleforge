@@ -14,6 +14,10 @@ async def run_command(args, config):
     the coworker path (force_coworker=False), so the agent decides per
     request instead of a static flag.
     """
+    import sys
+    if hasattr(args, "list") and args.list:
+        from src.cli.commands.config import list_command
+        return list_command(args, config)
     from src.cli.commands.work import work_command_from_query
 
     if HealthMonitor is not None:
