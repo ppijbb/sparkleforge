@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -10,8 +12,8 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
-from tests.benchmark import run_scenarios
-from tests.benchmark.scenario_fixtures import build_env, scheduled_summary, scenario_grading
+from tests.benchmark import run_scenarios, scenario_grading
+from tests.benchmark.scenario_fixtures import build_env, scheduled_summary
 
 
 def test_require_openrouter_api_key_fails_closed_when_missing(monkeypatch, capsys):
@@ -242,3 +244,49 @@ async def test_judge_score_inconclusive_on_empty_content(monkeypatch):
     assert reason.startswith(scenario_grading.INCONCLUSIVE_MARKER)
     assert "judge returned no content" in reason
     assert score >= 0.0
+
+
+def _result(scenario_id, timed_out=False):
+    return {
+        "id": scenario_id,
+        "total": 0.0 if timed_out else 0.7,
+        "adjusted_total": 0.0 if timed_out else 0.7,
+        "breakdown": {},
+        "duration_s": 300.0 if timed_out else 12.0,
+        "timed_out": timed_out,
+    }
+
+
+@pytest.mark.asyncio
+async def test_run_all_keeps_finished_results_when_killed_midway(monkeypatch, tmp_path, capsys):
+    """Regression for issue #2265: a killed run used to leave no scores at all."""
+    out_path = tmp_path / "report.json"
+
+    async def fake_run_scenario(spec):
+        if spec["id"] == "killed_here":
+            raise KeyboardInterrupt
+        return _result(spec["id"], timed_out=spec["id"] == "slow")
+
+    agent_log = tmp_path / "researcher.log"
+    agent_log.write_text("Executing with Groq model: a\nExecuting with NVIDIA NIM model: b\nother\n", encoding="utf-8")
+    monkeypatch.setattr(run_scenarios, "run_scenario", fake_run_scenario)
+    monkeypatch.setattr(run_scenarios, "AGENT_LOG", agent_log)
+
+    specs = [{"id": "fast"}, {"id": "slow"}, {"id": "killed_here"}]
+    with pytest.raises(KeyboardInterrupt):
+        await run_scenarios.run_all(specs, parallel=False, partial_path=out_path)
+
+    saved = json.loads(out_path.read_text(encoding="utf-8"))
+    assert saved["partial"] is True
+    assert list(saved["scenarios"]) == ["fast", "slow"]
+    printed = capsys.readouterr().out
+    assert "finished fast: total=0.700 duration=12.0s timed_out=False" in printed
+    assert "last model call: Executing with NVIDIA NIM model: b" in printed
+
+
+def test_workflow_limit_exceeds_the_scenario_limits_combined():
+    workflow = (REPO_ROOT / ".github" / "workflows" / "scenario-eval.yml").read_text(encoding="utf-8")
+    overall_minutes = int(re.search(r"timeout (\d+)m uv run", workflow).group(1))
+    combined_s = sum(spec.get("timeout_s", 300) for spec in run_scenarios.load_scenarios())
+
+    assert overall_minutes * 60 > combined_s

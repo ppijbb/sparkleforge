@@ -28,7 +28,7 @@ jobs:
   scenario-eval:
     name: Acceptance scenario scoring
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,7 +54,8 @@ jobs:
           SPARKLE_ENABLE_FREE_FALLBACK: '1'
         run: |
           set -e
-          timeout 25m uv run python tests/benchmark/run_scenarios.py \
+          # Above the scenarios' own limits combined (5 x 300 s) plus grading time.
+          timeout 35m uv run python tests/benchmark/run_scenarios.py \
             --compare-to tests/benchmark/baselines/scenario_baseline.json \
             --compare-to-history tests/benchmark/baselines/scenario_history.jsonl \
             --json-out tests/benchmark/reports/scenario_report_ci.json

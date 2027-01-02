@@ -71,6 +71,7 @@ from tests.benchmark.scenario_grading import weighted_total
 SCENARIOS_DIR = Path(__file__).resolve().parent / "scenarios"
 REPORTS_DIR = Path(__file__).resolve().parent / "reports"
 MAIN_PY = REPO_ROOT / "main.py"
+AGENT_LOG = REPO_ROOT / "logs" / "researcher.log"  # written by main.py
 
 # Judge sub-scores are inherently noisier (LLM-graded) than deterministic ones;
 # only they get regression tolerance in --compare-to.
@@ -305,14 +306,42 @@ async def run_scenario(spec: Dict[str, Any]) -> Dict[str, Any]:
         shutil.rmtree(workspace, ignore_errors=True)
 
 
-async def run_all(specs: List[Dict[str, Any]], parallel: bool) -> Dict[str, Any]:
+def _last_model_call() -> str:
+    """Return the agent log's most recent "Executing with <provider> model" line."""
+    try:
+        lines = AGENT_LOG.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return "unknown (no agent log)"
+    return next((line for line in reversed(lines) if "Executing with" in line), "none logged")
+
+
+async def run_all(specs: List[Dict[str, Any]], parallel: bool, partial_path: Path) -> Dict[str, Any]:
+    finished: Dict[str, Any] = {}
+
+    async def run_and_record(spec: Dict[str, Any]) -> Dict[str, Any]:
+        # Print and save each result as it lands, so a run killed by the
+        # workflow's overall limit still shows where the time went (#2265).
+        result = await run_scenario(spec)
+        print(
+            f"[scenario-eval] finished {result['id']}: total={result['total']:.3f} "
+            f"duration={result['duration_s']}s timed_out={result['timed_out']}",
+            flush=True,
+        )
+        if result["timed_out"]:
+            print(f"[scenario-eval]   last model call: {_last_model_call()}", flush=True)
+        finished[result["id"]] = result
+        partial_path.write_text(
+            json.dumps({"partial": True, "scenarios": finished}, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        return result
+
     if parallel:
-        results = await asyncio.gather(*(run_scenario(spec) for spec in specs))
+        results = await asyncio.gather(*(run_and_record(spec) for spec in specs))
     else:
         # Sequential by default: each scenario drives a real multi-iteration LLM
         # agent loop, and running several concurrently risks provider rate-limit
         # contention (observed in practice) rather than saving meaningful time.
-        results = [await run_scenario(spec) for spec in specs]
+        results = [await run_and_record(spec) for spec in specs]
 
     # Exclude inconclusive scenarios from overall_score so infrastructure
     # unavailability (no model available, judge failures) does not depress the
@@ -692,11 +721,11 @@ async def _main() -> int:
     if not require_openrouter_api_key():
         return 1
 
-    report = await run_all(specs, parallel=args.parallel)
-    print_summary(report)
-
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     out_path = Path(args.json_out) if args.json_out else REPORTS_DIR / f"scenario_report_{int(time.time())}.json"
+    report = await run_all(specs, parallel=args.parallel, partial_path=out_path)
+    print_summary(report)
+
     out_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"\n[scenario-eval] report written to {out_path}")
 
