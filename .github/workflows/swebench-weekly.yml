@@ -45,8 +45,12 @@ jobs:
       - name: Install SparkleForge
         run: uv sync
 
+      # Own venv: installed into the project's, `uv run` puts huggingface_hub back
+      # to the uv.lock version and `import datasets` fails (#1992).
       - name: Install SWE-bench harness
-        run: uv pip install swebench datasets
+        run: |
+          uv venv .venv-swebench
+          uv pip install --python .venv-swebench/bin/python swebench datasets
 
       - name: Generate predictions via SparkleForge's fix-issue path
         env:
@@ -55,7 +59,8 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
         run: |
-          uv run python scripts/run_swebench_lite.py \
+          uv run .venv-swebench/bin/python scripts/run_swebench_lite.py \
+            --agent-python "$PWD/.venv/bin/python" \
             --predictions-out swebench_predictions.jsonl
 
       - name: Compute run id
@@ -64,7 +69,7 @@ jobs:
 
       - name: Run SWE-bench Lite evaluation (pre-built images)
         run: |
-          uv run python -m swebench.harness.run_evaluation \
+          .venv-swebench/bin/python -m swebench.harness.run_evaluation \
             --dataset_name princeton-nlp/SWE-bench_Lite \
             --predictions_path swebench_predictions.jsonl \
             --instance_ids psf__requests-863 psf__requests-1963 psf__requests-2148 psf__requests-2317 psf__requests-2674 psf__requests-3362 \

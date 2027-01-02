@@ -126,6 +126,7 @@ jobs:
             tests/test_guard_plane.py \
             tests/test_security_tools.py \
             tests/test_iot_adapter.py \
+            tests/test_run_swebench_lite.py \
             tests/test_coordinator.py \
             tests/test_session_concurrency_limit.py \
             tests/test_session_quota.py \

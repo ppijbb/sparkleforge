@@ -71,7 +71,7 @@ def _reset_to_commit(checkout: Path, commit: str) -> None:
     subprocess.run(["git", "clean", "-fdx"], cwd=checkout, check=True, capture_output=True)
 
 
-def _generate_patch(checkout: Path, problem_statement: str, timeout: int) -> str:
+def _generate_patch(checkout: Path, problem_statement: str, timeout: int, agent_python: str) -> str:
     fd, context_path_str = tempfile.mkstemp(suffix=".md")
     context_path = Path(context_path_str)
     try:
@@ -81,7 +81,7 @@ def _generate_patch(checkout: Path, problem_statement: str, timeout: int) -> str
         try:
             subprocess.run(
                 [
-                    sys.executable,
+                    agent_python,
                     str(SPARKLEFORGE_ENTRYPOINT),
                     "ci",
                     "fix-issue",
@@ -117,6 +117,12 @@ def main() -> int:
         help="Seconds allowed for patch generation per instance",
     )
     parser.add_argument(
+        "--agent-python",
+        default=sys.executable,
+        help="Interpreter that runs SparkleForge itself. CI runs this script from a separate "
+        "SWE-bench venv because `datasets` needs a newer huggingface_hub than uv.lock pins (#1992)",
+    )
+    parser.add_argument(
         "--checkouts-dir",
         default=None,
         help="Reuse an existing directory for repo checkouts instead of a fresh temp dir "
@@ -150,7 +156,9 @@ def main() -> int:
             checkout = repo_dirs[repo]
 
             _reset_to_commit(checkout, instance["base_commit"])
-            patch = _generate_patch(checkout, instance["problem_statement"], args.per_instance_timeout)
+            patch = _generate_patch(
+                checkout, instance["problem_statement"], args.per_instance_timeout, args.agent_python
+            )
 
             status = "patch generated" if patch.strip() else "no patch (counts as unresolved)"
             print(f"  -> {status}")
